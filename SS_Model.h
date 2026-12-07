@@ -1,0 +1,122 @@
+/**
+******************************************************************************
+* @file    SS_Model.h
+* @author  Jean Sawma
+* @version V1.0
+* @date    09-21-2019
+* @brief   Header file
+******************************************************************************
+*/
+
+#ifndef SS_MODEL_H
+#define SS_MODEL_H
+
+#include "matrix.h"
+#include "Complex.h"
+#include <stddef.h>
+
+
+// X is the state vector
+// Y is the output vector
+// U is the input vector
+// Xdot = AX + BU
+// Y = CX + DU
+typedef struct {
+	
+	matrix *A;				// matrix A
+	matrix *B;				// matrix B
+	matrix *C;				// matrix C
+	matrix *D;				// matrix D
+
+	volatile int n;			// Length of the state vector
+	volatile int p;			// Length of the input vector
+	volatile int q;			// Length of the output vector
+
+}SS_Model;
+
+// Initialize a new model or one that has been deleted. Check validity after
+// calling the legacy void initializer. The model owns its matrices. Do not
+// shallow-copy it. Delete it before initializing it again.
+void Init_SS_Model(SS_Model *SS, int n, int p, int q);
+// Release owned matrices and clear the model. The dimensions are legacy arguments.
+void Delete_SS_Model(SS_Model *SS, int n, int p, int q);
+
+
+
+
+///////////////////////////////////////////////////////////////////////////////
+///////////////////////// SS_Model_Simple /////////////////////////////////////
+///////////////////////////////////////////////////////////////////////////////
+
+// Each row-major matrix has capacity for N elements.
+#define N 36
+
+// X is the state vector
+// Y is the output vector
+// U is the input vector
+// Xdot = AX + BU
+// Y = CX + DU
+typedef struct {
+
+	float A[N];				// matrix A
+	float B[N];				// matrix B
+	float C[N];				// matrix C
+	float D[N];				// matrix D
+
+	volatile int n;			// Length of the state vector
+	volatile int p;			// Length of the input vector
+	volatile int q;			// Length of the output vector
+
+}SS_Model_Simple;
+
+//Init function
+void Init_SS_Model_Simple(SS_Model_Simple *SS, int n, int p, int q);
+
+
+
+// All dimensions must be positive. Matrices have shapes A(n,n), B(n,p),
+// C(q,n), D(q,p). The checked initializer returns false and clears the model
+// on invalid dimensions or allocation failure. Use it with a new/deleted model.
+bool Try_Init_SS_Model(SS_Model *model, int n, int p, int q);
+bool Is_Valid_SS_Model(const SS_Model *model);
+bool Is_Valid_SS_Model(const SS_Model_Simple *model);
+
+// Buffers must have the exact advertised lengths. Rows are stored contiguously.
+// The destination may alias an input vector. Failure leaves it unchanged.
+bool SS_State_Equation(const SS_Model *model, const float *x, size_t x_count,
+                       const float *u, size_t u_count, float *result, size_t count);
+bool SS_State_Equation(const SS_Model_Simple *model, const float *x, size_t x_count,
+                       const float *u, size_t u_count, float *result, size_t count);
+bool SS_Output(const SS_Model *model, const float *x, size_t x_count,
+               const float *u, size_t u_count, float *y, size_t y_count);
+bool SS_Output(const SS_Model_Simple *model, const float *x, size_t x_count,
+               const float *u, size_t u_count, float *y, size_t y_count);
+
+enum class SS_Time_Domain { Continuous, Discrete };
+
+// Continuous uses one RK4 step with a positive finite dt and constant input.
+// Discrete uses x[k+1] = Ax[k] + Bu[k] and ignores dt.
+bool SS_Step(const SS_Model *model, SS_Time_Domain domain, float dt,
+             const float *x, size_t x_count, const float *u, size_t u_count,
+             float *next, size_t next_count);
+bool SS_Step(const SS_Model_Simple *model, SS_Time_Domain domain, float dt,
+             const float *x, size_t x_count, const float *u, size_t u_count,
+             float *next, size_t next_count);
+
+// Return newly allocated matrices. Release with deleteMatrix. NULL on failure.
+matrix *SS_Controllability_Matrix(const SS_Model *model);
+matrix *SS_Observability_Matrix(const SS_Model *model);
+// Rank checks use a nonnegative tolerance relative to the largest entry.
+bool SS_Is_Controllable(const SS_Model *model, double tolerance = 1e-7);
+bool SS_Is_Observable(const SS_Model *model, double tolerance = 1e-7);
+
+// G(point) = C(point*I - A)^(-1)B + D, row-major q by p.
+// Use point = j*omega for continuous frequency response, or
+// point = exp(j*omega*sample_period) for discrete frequency response.
+// Returns false for a numerically singular solve or invalid arguments.
+bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *result,
+                        size_t count);
+
+#endif /* SS_MODEL_H */
+
+
