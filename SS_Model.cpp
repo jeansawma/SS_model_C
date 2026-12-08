@@ -22,14 +22,20 @@ typedef struct {
 // Expose a validated dynamic model through the shared evaluation helpers.
 static ModelView view(const SS_Model *m)
 {
-    return (ModelView){m->A->data, m->B->data, m->C->data, m->D->data,
-                       (size_t)m->n, (size_t)m->p, (size_t)m->q};
+    const ModelView result = {
+        m->A->data, m->B->data, m->C->data, m->D->data,
+        (size_t)m->n, (size_t)m->p, (size_t)m->q
+    };
+    return result;
 }
 
 // Expose a validated fixed-capacity model through the same helpers.
 static ModelView simple_view(const SS_Model_Simple *m)
 {
-    return (ModelView){m->A, m->B, m->C, m->D, (size_t)m->n, (size_t)m->p, (size_t)m->q};
+    const ModelView result = {
+        m->A, m->B, m->C, m->D, (size_t)m->n, (size_t)m->p, (size_t)m->q
+    };
+    return result;
 }
 
 // Check that a matrix has data and the expected indexable dimensions.
@@ -193,7 +199,8 @@ bool Try_Init_SS_Model(SS_Model *model, int n, int p, int q)
 {
     if (!model)
         return false;
-    *model = (SS_Model){0};
+    const SS_Model empty = {0};
+    *model = empty;
     if (n <= 0 || p <= 0 || q <= 0)
         return false;
     model->A = newZeros(n, n);
@@ -228,7 +235,8 @@ void Delete_SS_Model(SS_Model *model, int n, int p, int q)
     deleteMatrix(model->B);
     deleteMatrix(model->C);
     deleteMatrix(model->D);
-    *model = (SS_Model){0};
+    const SS_Model empty = {0};
+    *model = empty;
 }
 
 // Clear the fixed-capacity model and record dimensions if they fit.
@@ -236,7 +244,8 @@ void Init_SS_Model_Simple(SS_Model_Simple *model, int n, int p, int q)
 {
     if (!model)
         return;
-    *model = (SS_Model_Simple){0};
+    const SS_Model_Simple empty = {0};
+    *model = empty;
     if (fits(n, n) && fits(n, p) && fits(q, n) && fits(q, p)) {
         model->n = n;
         model->p = p;

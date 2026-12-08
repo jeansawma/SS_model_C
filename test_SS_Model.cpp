@@ -106,7 +106,10 @@ static const double jordan_tolerance = 1e-8;
 // Widen the components of a public Complex value for test calculations.
 static ComplexDouble as_scalar(Complex value)
 {
-    return (ComplexDouble){value.real, value.imag};
+    ComplexDouble result;
+    result.real = value.real;
+    result.imag = value.imag;
+    return result;
 }
 
 // Calculate the squared magnitude of a complex number.
@@ -124,8 +127,10 @@ static double distance(ComplexDouble a, ComplexDouble b)
 // Recompute a complex product independently of the library under test.
 static ComplexDouble reference_product(ComplexDouble a, ComplexDouble b)
 {
-    return (ComplexDouble){a.real * b.real - a.imag * b.imag,
-                           a.real * b.imag + a.imag * b.real};
+    ComplexDouble result;
+    result.real = a.real * b.real - a.imag * b.imag;
+    result.imag = a.real * b.imag + a.imag * b.real;
+    return result;
 }
 
 // Match eigenvalues within tolerance regardless of order, including repeats.
@@ -205,8 +210,10 @@ static void check_independent_basis(const complex_matrix *basis)
             ComplexDouble projection = {0};
             for (int row = 0; row < order; ++row) {
                 const ComplexDouble q = orthonormal[prev][row];
-                const ComplexDouble term =
-                    reference_product((ComplexDouble){q.real, -q.imag}, vector[row]);
+                ComplexDouble conjugate;
+                conjugate.real = q.real;
+                conjugate.imag = -q.imag;
+                const ComplexDouble term = reference_product(conjugate, vector[row]);
                 projection.real += term.real;
                 projection.imag += term.imag;
             }
@@ -242,6 +249,8 @@ static void check_jordan(float *a, int order, const ComplexDouble *expected, int
     for (int i = 0; i < order; ++i)
         diagonal[i] = jordan->data[order * i + i];
     check(same_spectrum(diagonal, expected, (size_t)order), "Jordan diagonal matches eigenvalues");
+    const ComplexDouble one = {1, 0};
+    const ComplexDouble zero = {0, 0};
     int links = 0;
     for (int row = 0; row < order; ++row) {
         for (int col = 0; col < order; ++col) {
@@ -259,12 +268,12 @@ static void check_jordan(float *a, int order, const ComplexDouble *expected, int
             if (row == col)
                 continue;
             const ComplexDouble entry = as_scalar(jordan->data[order * row + col]);
-            if (col == row + 1 && distance(entry, (ComplexDouble){1, 0}) <= 1e-6) {
+            if (col == row + 1 && distance(entry, one) <= 1e-6) {
                 check(distance(as_scalar(diagonal[row]), as_scalar(diagonal[col])) <= 1e-6,
                       "a Jordan chain connects equal eigenvalues");
                 ++links;
             } else {
-                check(distance(entry, (ComplexDouble){0}) <= 1e-6,
+                check(distance(entry, zero) <= 1e-6,
                       "entries outside Jordan blocks are zero");
             }
         }
@@ -305,8 +314,14 @@ static void test_invalid_spectral_inputs(void)
     const matrix square = {1, 1, a};
     const Complex sentinel = {17, -5};
     Complex value = sentinel;
-    complex_matrix vectors = {1, 1, malloc(sizeof(Complex))};
-    complex_matrix basis = {1, 1, malloc(sizeof(Complex))};
+    complex_matrix vectors = {0};
+    complex_matrix basis = {0};
+    vectors.rows = 1;
+    vectors.cols = 1;
+    vectors.data = malloc(sizeof(*vectors.data));
+    basis.rows = 1;
+    basis.cols = 1;
+    basis.data = malloc(sizeof(*basis.data));
     check(vectors.data && basis.data, "allocate sentinel spectral outputs");
     vectors.data[0] = basis.data[0] = sentinel;
     check(!Eigenvalues(&square, &value, 0), "reject the wrong eigenvalue count");

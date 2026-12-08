@@ -33,7 +33,9 @@ void Free_Complex_Matrix(complex_matrix *matrix)
 {
     if (matrix) {
         free(matrix->data);
-        *matrix = (complex_matrix){0};
+        matrix->rows = 0;
+        matrix->cols = 0;
+        matrix->data = NULL;
     }
 }
 
@@ -59,7 +61,8 @@ static bool spectral_export_complex_matrix(int rows, int cols, const ComplexDoub
         return false;
 
     const size_t entries = (size_t)rows * cols;
-    complex_matrix result = {rows, cols, malloc(entries * sizeof(*result.data))};
+    complex_matrix result = {rows, cols, NULL};
+    result.data = malloc(entries * sizeof(*result.data));
     if (!result.data)
         return false;
 
@@ -510,7 +513,8 @@ static bool recover_chains(const matrix *a, const Cluster *cluster, const Comple
 {
     const size_t n = (size_t)a->rows;
     bool ok = false;
-    Basis heads = {malloc(cluster->multiplicity * n * sizeof(*heads.data)), 0};
+    Basis heads = {NULL, 0};
+    heads.data = malloc(cluster->multiplicity * n * sizeof(*heads.data));
     ComplexDouble *candidates = malloc(cluster->multiplicity * n * sizeof(*candidates));
     ComplexDouble *head = malloc(n * sizeof(*head));
     ComplexDouble *best_head = malloc(n * sizeof(*best_head));
@@ -667,7 +671,8 @@ static Cluster *cluster_tree(const ComplexDouble *eigenvalues, size_t n)
     size_t next = n;
     for (size_t i = 0; i < n; ++i) {
         active[i] = i;
-        tree[i] = (Cluster){eigenvalues[i], 1, 0, 0, 0};
+        const Cluster leaf = {eigenvalues[i], 1, 0, 0, 0};
+        tree[i] = leaf;
     }
     for (size_t count = n; count > 1; --count) {
         size_t first = 0, second = 1;
@@ -696,7 +701,8 @@ static Cluster *cluster_tree(const ComplexDouble *eigenvalues, size_t n)
         const double radius =
             fmax(left->radius + complex_double_magnitude(complex_double_subtract(left->center, center)),
                  right->radius + complex_double_magnitude(complex_double_subtract(right->center, center)));
-        tree[next] = (Cluster){center, multiplicity, active[first], active[second], radius};
+        const Cluster merged = {center, multiplicity, active[first], active[second], radius};
+        tree[next] = merged;
         active[first] = next++;
         memmove(active + second, active + second + 1, (count - second - 1) * sizeof(*active));
     }
