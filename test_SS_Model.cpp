@@ -1,7 +1,7 @@
 /*
  * Run the full regression suite from the repository root with `make test`.
  * Run the core matrix and state-space checks with `make test-core`.
- * The Makefile compiles this .cpp file in C11 mode. The runner prints each
+ * The Makefile compiles this .cpp file in C99 mode. The runner prints each
  * test group and exits with a failure status at the first failed check.
  */
 

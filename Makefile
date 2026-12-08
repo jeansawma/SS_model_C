@@ -22,8 +22,8 @@ test-core: $(TEST_CORE_BINARY)
 
 $(TEST_BINARY): $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) -std=c11 $(CFLAGS) $(LDFLAGS) -x c $(SOURCES) -x none -o $@ $(LAPACK_LIBS) $(LDLIBS) -lm
+	$(CC) $(CPPFLAGS) -std=c99 $(CFLAGS) $(LDFLAGS) -x c $(SOURCES) -x none -o $@ $(LAPACK_LIBS) $(LDLIBS) -lm
 
 $(TEST_CORE_BINARY): $(CORE_SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) -DSS_MODEL_ENABLE_POLES=0 -std=c11 $(CFLAGS) $(LDFLAGS) -x c $(CORE_SOURCES) -x none -o $@ $(LDLIBS) -lm
+	$(CC) $(CPPFLAGS) -DSS_MODEL_ENABLE_POLES=0 -std=c99 $(CFLAGS) $(LDFLAGS) -x c $(CORE_SOURCES) -x none -o $@ $(LDLIBS) -lm

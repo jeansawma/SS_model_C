@@ -1,6 +1,6 @@
 # SS_model_C
 
-C11 matrix and state-space functions for real, continuous- or discrete-time
+C99 matrix and state-space functions for real, continuous- or discrete-time
 linear systems. Spectral routines use an LP64 LAPACK library with the GNU
 Fortran calling convention.
 
@@ -18,8 +18,8 @@ a nonzero status on failure. Run `make test-core` to test the matrix and
 state-space routines that build without LAPACK or BLAS.
 
 The source files use the `.cpp` extension. The Makefile uses
-`cc -x c -std=c11`. For an IDE or a custom build, select C11 as the
-language for these sources. GCC and Clang use `-x c -std=c11` for this.
+`cc -x c -std=c99`. For an IDE or a custom build, select C99 as the
+language for these sources. GCC and Clang use `-x c -std=c99` for this.
 
 The full test build requires LAPACK and BLAS. On Debian or Ubuntu, install
 `liblapack-dev`. To select a library, override `LAPACK_LIBS`, for example
@@ -60,7 +60,7 @@ The fixed-capacity state-space functions use the `_Simple` suffix. Pass
 
 ## Microcontroller integration
 
-Select C11 mode for the library sources, for example with `-x c -std=c11`
+Select C99 mode for the library sources, for example with `-x c -std=c99`
 in GCC or Clang. Keep `test_SS_Model.cpp` in the host test build. It supplies
 its own `main` and uses standard I/O.
 
