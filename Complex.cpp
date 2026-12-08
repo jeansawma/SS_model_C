@@ -4,11 +4,12 @@
 * @author  jean Sawma
 * @version V1.0
 * @date    12-29-2024
-* @brief   source file
+* @brief   Single-precision complex arithmetic
 ******************************************************************************
 */
 
 
+#include <float.h>
 #include <stdio.h>
 #include <math.h>
 #include "Complex.h"
@@ -53,26 +54,36 @@ Complex multiplyComplex(Complex a, Complex b) {
     return result;
 }
 
+// Convert a double-precision result while preserving floating-point overflow.
+static float quotientComponent(double value)
+{
+    if (value > FLT_MAX) return HUGE_VALF;
+    if (value < -FLT_MAX) return -HUGE_VALF;
+    return (float)value;
+}
+
 /**
- * Divides the first complex number by the second.
+ * Divides a by b using double intermediates for the products and sums.
  */
 Complex divideComplex(Complex a, Complex b) {
     Complex result;
-    float denominator = b.real * b.real + b.imag * b.imag;
-    result.real = (a.real * b.real + a.imag * b.imag) / denominator;
-    result.imag = (a.imag * b.real - a.real * b.imag) / denominator;
+    const double breal = b.real;
+    const double bimag = b.imag;
+    const double denominator = breal * breal + bimag * bimag;
+    result.real = quotientComponent((a.real * breal + a.imag * bimag) / denominator);
+    result.imag = quotientComponent((a.imag * breal - a.real * bimag) / denominator);
     return result;
 }
 
 /**
- * Calculates the magnitude of a complex number.
+ * Computes the Euclidean magnitude using hypotf to scale the inputs.
  */
 float magnitudeComplex(Complex a) {
-    return sqrtf(a.real * a.real + a.imag * a.imag);
+    return hypotf(a.real, a.imag);
 }
 
 /**
- * Prints a complex number in the form "a + bi" or "a - bi".
+ * Writes a complex number to stdout with two decimal places and a newline.
  */
 void printComplex(Complex a) {
     if (a.imag >= 0)
@@ -98,18 +109,14 @@ void subtractAssignComplex(Complex* a, Complex b) {
 }
 
 /**
- * Divides the first complex number by the second and assigns the result to the first.
+ * Replaces the pointed-to value with its quotient by b.
  */
 void divideAssignComplex(Complex* a, Complex b) {
-    float denominator = b.real * b.real + b.imag * b.imag;
-    float new_real = (a->real * b.real + a->imag * b.imag) / denominator;
-    float new_imag = (a->imag * b.real - a->real * b.imag) / denominator;
-    a->real = new_real;
-    a->imag = new_imag;
+    *a = divideComplex(*a, b);
 }
 
 /**
- * Checks if two complex numbers are equal.
+ * Compares the real and imaginary parts with exact floating-point equality.
  */
 int equalComplex(Complex a, Complex b) {
     return (a.real == b.real && a.imag == b.imag);

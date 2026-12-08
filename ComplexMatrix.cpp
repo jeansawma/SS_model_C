@@ -1,9 +1,34 @@
-#include "matrix_spectral_detail.h"
+#include "matrix.h"
 
+#include <complex.h>
 #include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
+typedef double complex spectral_scalar;
+
+// LP64 LAPACK eigensolver for nonsymmetric real matrices.
+// The trailing arguments are GNU Fortran CHARACTER lengths.
+extern void dgeev_(const char *jobvl, const char *jobvr, const int *n,
+                   double *a, const int *lda, double *wr, double *wi,
+                   double *vl, const int *ldvl, double *vr, const int *ldvr,
+                   double *work, const int *lwork, int *info,
+                   size_t jobvl_length, size_t jobvr_length);
+
+// LP64 LAPACK singular-value decomposition for complex matrices.
+// The trailing arguments are GNU Fortran CHARACTER lengths.
+extern void zgesvd_(const char *jobu, const char *jobvt, const int *m, const int *n,
+                    spectral_scalar *a, const int *lda, double *s, spectral_scalar *u,
+                    const int *ldu, spectral_scalar *vt, const int *ldvt,
+                    spectral_scalar *work, const int *lwork, double *rwork, int *info,
+                    size_t jobu_len, size_t jobvt_len);
+
+/* Complex matrix ownership and conversions. */
+
+// Release row-major data and clear the owning output object.
 void Free_Complex_Matrix(complex_matrix *matrix)
 {
     if (matrix) {
@@ -12,7 +37,8 @@ void Free_Complex_Matrix(complex_matrix *matrix)
     }
 }
 
-bool spectral_export_complex_value(spectral_scalar value, Complex *out)
+// Convert a finite result to the library's single-precision Complex type.
+static bool spectral_export_complex_value(spectral_scalar value, Complex *out)
 {
     const double real = creal(value);
     const double imag = cimag(value);
@@ -24,7 +50,8 @@ bool spectral_export_complex_value(spectral_scalar value, Complex *out)
     return true;
 }
 
-bool spectral_export_complex_matrix(int rows, int cols, const spectral_scalar *data,
+// Convert each row-major entry before replacing the existing output buffer.
+static bool spectral_export_complex_matrix(int rows, int cols, const spectral_scalar *data,
                                     complex_matrix *out)
 {
     if (!out || !data || rows <= 0 || cols <= 0 ||
@@ -46,4 +73,789 @@ bool spectral_export_complex_matrix(int rows, int cols, const spectral_scalar *d
     Free_Complex_Matrix(out);
     *out = result;
     return true;
+}
+
+/* Eigenvalues and right eigenvectors. */
+
+// Allocate eigenvalues and optional row-major right eigenvectors from DGEEV.
+// Transfer ownership to the caller only after the computation succeeds.
+static bool spectral_compute_eigenpairs(const matrix *input, spectral_scalar **values,
+                                 spectral_scalar **vectors)
+{
+    if (!input || !input->data || input->rows <= 0 || input->cols != input->rows ||
+        input->rows > INT_MAX / input->rows || !values || values == vectors)
+        return false;
+
+    const int n = input->rows;
+    if ((size_t)n > SIZE_MAX / sizeof(double) / (size_t)n ||
+        (vectors && (size_t)n > SIZE_MAX / sizeof(spectral_scalar) / (size_t)n))
+        return false;
+    const size_t entries = (size_t)n * n;
+    bool success = false;
+    spectral_scalar *computed_values = NULL, *computed_vectors = NULL;
+    double *work = NULL;
+    double *a = malloc(entries * sizeof(*a));
+    double *wr = malloc((size_t)n * sizeof(*wr));
+    double *wi = malloc((size_t)n * sizeof(*wi));
+    double right_unused = 0.0;
+    double *vr = vectors ? malloc(entries * sizeof(*vr)) : &right_unused;
+    if (!a || !wr || !wi || !vr)
+        goto cleanup;
+
+    for (int row = 0; row < n; ++row) {
+        for (int col = 0; col < n; ++col) {
+            const float value = input->data[(size_t)row * n + col];
+            if (!isfinite(value))
+                goto cleanup;
+            a[(size_t)col * n + row] = value;
+        }
+    }
+
+    const char jobvl = 'N';
+    const char jobvr = vectors ? 'V' : 'N';
+    const int ldvl = 1;
+    const int ldvr = vectors ? n : 1;
+    double vl = 0.0, work_query = 0.0;
+    int work_size = -1, info = 0;
+    dgeev_(&jobvl, &jobvr, &n, a, &n, wr, wi, &vl, &ldvl,
+           vr, &ldvr, &work_query, &work_size, &info, 1, 1);
+    if (info != 0 || !isfinite(work_query) || work_query < 1 || work_query > INT_MAX)
+        goto cleanup;
+
+    work_size = (int)work_query;
+    if ((size_t)work_size > SIZE_MAX / sizeof(*work))
+        goto cleanup;
+    work = malloc((size_t)work_size * sizeof(*work));
+    if (!work)
+        goto cleanup;
+    dgeev_(&jobvl, &jobvr, &n, a, &n, wr, wi, &vl, &ldvl,
+           vr, &ldvr, work, &work_size, &info, 1, 1);
+    if (info != 0)
+        goto cleanup;
+
+    computed_values = malloc((size_t)n * sizeof(*computed_values));
+    if (!computed_values)
+        goto cleanup;
+
+    for (int col = 0; col < n; ++col) {
+        if (!isfinite(wr[col]) || !isfinite(wi[col]))
+            goto cleanup;
+        computed_values[col] = wr[col] + wi[col] * I;
+    }
+
+    if (vectors) {
+        for (size_t i = 0; i < entries; ++i)
+            if (!isfinite(vr[i]))
+                goto cleanup;
+
+        computed_vectors = malloc(entries * sizeof(*computed_vectors));
+        if (!computed_vectors)
+            goto cleanup;
+
+        for (int col = 0; col < n; ++col) {
+            if ((wi[col] > 0 && col == n - 1) || (wi[col] < 0 && col == 0))
+                goto cleanup;
+
+            for (int row = 0; row < n; ++row) {
+                // LAPACK stores a conjugate pair in successive real columns,
+                // with the real part first and the imaginary part second.
+                spectral_scalar entry = vr[(size_t)col * n + row];
+                if (wi[col] > 0)
+                    entry += vr[(size_t)(col + 1) * n + row] * I;
+                else if (wi[col] < 0)
+                    entry = vr[(size_t)(col - 1) * n + row] - entry * I;
+                computed_vectors[(size_t)row * n + col] = entry;
+            }
+        }
+    }
+    success = true;
+
+cleanup:
+    free(a);
+    free(wr);
+    free(wi);
+    if (vectors)
+        free(vr);
+    free(work);
+    if (success) {
+        *values = computed_values;
+        if (vectors)
+            *vectors = computed_vectors;
+    } else {
+        free(computed_values);
+        free(computed_vectors);
+    }
+    return success;
+}
+
+// Convert the requested spectral results before updating the caller's outputs.
+static bool compute_spectrum(const matrix *input, Complex *values, size_t count,
+                             complex_matrix *vectors)
+{
+    if (!input || !values || input->rows <= 0 || count != (size_t)input->rows)
+        return false;
+
+    spectral_scalar *eigenvalues = NULL, *eigenvectors = NULL;
+    if (!spectral_compute_eigenpairs(input, &eigenvalues, vectors ? &eigenvectors : NULL))
+        return false;
+
+    Complex *converted_values = malloc(count * sizeof(*converted_values));
+    bool success = false;
+    if (!converted_values)
+        goto cleanup;
+    for (size_t i = 0; i < count; ++i)
+        if (!spectral_export_complex_value(eigenvalues[i], &converted_values[i]))
+            goto cleanup;
+    if (vectors && !spectral_export_complex_matrix(input->rows, input->cols,
+                                                   eigenvectors, vectors))
+        goto cleanup;
+
+    memcpy(values, converted_values, count * sizeof(*values));
+    success = true;
+
+cleanup:
+    free(eigenvalues);
+    free(eigenvectors);
+    free(converted_values);
+    return success;
+}
+
+// Return the spectrum of a real square matrix with algebraic multiplicity.
+bool Eigenvalues(const matrix *input, Complex *values, size_t count)
+{
+    return compute_spectrum(input, values, count, NULL);
+}
+
+// Return eigenvalues and corresponding unit right eigenvector columns.
+bool Eigen_Decomposition(const matrix *input, Complex *values, size_t count,
+                         complex_matrix *vectors)
+{
+    return vectors && compute_spectrum(input, values, count, vectors);
+}
+
+/* Jordan form and generalized eigenvector basis. */
+
+typedef struct {
+    spectral_scalar *data;
+    size_t count;
+} Basis;
+
+typedef struct {
+    spectral_scalar center;
+    size_t multiplicity;
+    size_t left;
+    size_t right;
+    double radius;
+} Cluster;
+
+typedef struct {
+    spectral_scalar *columns;  /* Column-major chain vectors. */
+    spectral_scalar *diagonal;
+    bool *linked;              /* Column k follows column k-1 in its chain. */
+    size_t used;
+} Chains;
+
+// Compute singular values and, if requested, the right singular vectors.
+static bool singular_values(spectral_scalar *column_major, int n, double *values,
+                            spectral_scalar *right)
+{
+    const int one = 1;
+    const char no_left = 'N';
+    const char right_job = right ? 'A' : 'N';
+    const int ldvt = right ? n : one;
+    spectral_scalar unused = 0, query = 0;
+    double *real_work = malloc((size_t)5 * n * sizeof(*real_work));
+    if (!real_work)
+        return false;
+    spectral_scalar *vt = right ? right : &unused;
+    int lwork = -1, info = 0;
+    zgesvd_(&no_left, &right_job, &n, &n, column_major, &n, values, &unused, &one,
+            vt, &ldvt, &query, &lwork, real_work, &info, 1, 1);
+    const double requested = creal(query);
+    if (info != 0 || !isfinite(requested) || requested < 1 || requested > INT_MAX ||
+        requested > SIZE_MAX / sizeof(spectral_scalar)) {
+        free(real_work);
+        return false;
+    }
+    lwork = (int)requested;
+    spectral_scalar *work = malloc((size_t)lwork * sizeof(*work));
+    if (!work) {
+        free(real_work);
+        return false;
+    }
+    zgesvd_(&no_left, &right_job, &n, &n, column_major, &n, values, &unused, &one,
+            vt, &ldvt, work, &lwork, real_work, &info, 1, 1);
+    free(work);
+    free(real_work);
+    return info == 0;
+}
+
+// Compute the Euclidean norm without squaring unscaled components.
+static double vector_norm(const spectral_scalar *vector, size_t length)
+{
+    double norm = 0;
+    for (size_t i = 0; i < length; ++i)
+        norm = hypot(norm, cabs(vector[i]));
+    return norm;
+}
+
+// Check numerical column independence after normalizing column scales.
+static bool independent(const spectral_scalar *columns, int order, double tolerance)
+{
+    const size_t n = (size_t)order;
+    bool ok = false;
+    spectral_scalar *normalized = malloc(n * n * sizeof(*normalized));
+    double *values = malloc(n * sizeof(*values));
+    if (!normalized || !values)
+        goto cleanup;
+    for (size_t j = 0; j < n; ++j) {
+        double scale = 0;
+        for (size_t i = 0; i < n; ++i)
+            scale = fmax(scale, cabs(columns[j * n + i]));
+        if (scale == 0 || !isfinite(scale))
+            goto cleanup;
+        for (size_t i = 0; i < n; ++i)
+            normalized[j * n + i] = columns[j * n + i] / scale;
+    }
+    ok = singular_values(normalized, order, values, NULL) &&
+         values[n - 1] > tolerance * values[0];
+
+cleanup:
+    free(normalized);
+    free(values);
+    return ok;
+}
+
+// Multiply a row-major square matrix by a vector.
+static void apply(const spectral_scalar *a, const spectral_scalar *x,
+                  spectral_scalar *y, size_t n)
+{
+    for (size_t i = 0; i < n; ++i) {
+        y[i] = 0;
+        for (size_t k = 0; k < n; ++k)
+            y[i] += a[i * n + k] * x[k];
+    }
+}
+
+// Multiply two row-major square matrices into a separate output buffer.
+static void multiply(const spectral_scalar *a, const spectral_scalar *b,
+                     spectral_scalar *result, size_t n)
+{
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < n; ++j) {
+            result[i * n + j] = 0;
+            for (size_t k = 0; k < n; ++k)
+                result[i * n + j] += a[i * n + k] * b[k * n + j];
+        }
+}
+
+// Find an orthonormal kernel basis using right singular vectors.
+static bool null_space(const spectral_scalar *power, const spectral_scalar *bounds,
+                       int order, double tolerance, double noise_floor, Basis *kernel)
+{
+    const size_t n = (size_t)order;
+    bool ok = false;
+    spectral_scalar *column_major = malloc(n * n * sizeof(*column_major));
+    spectral_scalar *vt = malloc(n * n * sizeof(*vt));
+    double *values = malloc(n * sizeof(*values));
+    if (!column_major || !vt || !values)
+        goto cleanup;
+
+    // Scale each row by its bound before cancellation so roundoff in
+    // a zero row of a matrix power does not become a pivot.
+    for (size_t i = 0; i < n; ++i) {
+        double scale = 0;
+        if (bounds)
+            for (size_t j = 0; j < n; ++j)
+                scale += creal(bounds[i * n + j]);
+        if (scale == 0)
+            scale = 1;
+        for (size_t j = 0; j < n; ++j)
+            column_major[j * n + i] = power[i * n + j] / scale;
+    }
+    if (!singular_values(column_major, order, values, vt))
+        goto cleanup;
+
+    const double cutoff = fmax(tolerance * (bounds ? 1 : values[0]), noise_floor);
+    size_t first = 0;
+    while (first < n && values[first] > cutoff)
+        ++first;
+    kernel->count = n - first;
+    if (kernel->count > 0) {
+        kernel->data = malloc(kernel->count * n * sizeof(*kernel->data));
+        if (!kernel->data)
+            goto cleanup;
+        for (size_t k = first; k < n; ++k)
+            for (size_t j = 0; j < n; ++j)
+                kernel->data[(k - first) * n + j] = conj(vt[j * n + k]);
+    }
+    ok = true;
+
+cleanup:
+    free(column_major);
+    free(vt);
+    free(values);
+    return ok;
+}
+
+// Subtract the components along the accepted orthonormal chain heads.
+static void remove_projections(spectral_scalar *vector, const Basis *heads, size_t n)
+{
+    for (size_t k = 0; k < heads->count; ++k) {
+        const spectral_scalar *head = heads->data + k * n;
+        spectral_scalar projection = 0;
+        for (size_t i = 0; i < n; ++i)
+            projection += conj(head[i]) * vector[i];
+        for (size_t i = 0; i < n; ++i)
+            vector[i] -= projection * head[i];
+    }
+}
+
+// Check the eigenvector and predecessor equations for one Jordan chain.
+static bool chain_residual(const matrix *a, spectral_scalar eigenvalue,
+                           const spectral_scalar *columns, size_t length,
+                           double tolerance, double rounding)
+{
+    const size_t n = (size_t)a->rows;
+    double *scales = malloc(n * sizeof(*scales));
+    double *errors = malloc(n * sizeof(*errors));
+    double *arithmetic = malloc(n * sizeof(*arithmetic));
+    bool ok = false;
+    if (!scales || !errors || !arithmetic)
+        goto cleanup;
+
+    for (size_t k = 0; k < length; ++k) {
+        const spectral_scalar *column = columns + k * n;
+        double max_scale = 0, max_component = 0;
+        for (size_t i = 0; i < n; ++i)
+            max_component = fmax(max_component, cabs(column[i]));
+        for (size_t i = 0; i < n; ++i) {
+            const spectral_scalar eigen_term = eigenvalue * column[i];
+            spectral_scalar residual = -eigen_term;
+            scales[i] = cabs(eigen_term);
+            if (k > 0) {
+                residual -= columns[(k - 1) * n + i];
+                scales[i] += cabs(columns[(k - 1) * n + i]);
+            }
+            double row_sum = cabs(eigenvalue);
+            for (size_t j = 0; j < n; ++j) {
+                const spectral_scalar term = a->data[i * n + j] * column[j];
+                row_sum += fabs(a->data[i * n + j]);
+                residual += term;
+                scales[i] += cabs(term);
+            }
+            errors[i] = cabs(residual);
+            arithmetic[i] = 16 * n * DBL_EPSILON * row_sum * max_component;
+            max_scale = fmax(max_scale, scales[i]);
+        }
+        for (size_t i = 0; i < n; ++i)
+            if (!isfinite(errors[i]) ||
+                errors[i] > tolerance * scales[i] + rounding * max_scale + arithmetic[i])
+                goto cleanup;
+    }
+    ok = true;
+
+cleanup:
+    free(scales);
+    free(errors);
+    free(arithmetic);
+    return ok;
+}
+
+// Generate predecessor vectors from a generalized eigenvector at the chain end.
+static bool append_chain(const matrix *a, const spectral_scalar *shifted, const Basis *kernel,
+                         size_t best, size_t length, spectral_scalar eigenvalue, double tolerance,
+                         Chains *chains, size_t first)
+{
+    const size_t n = (size_t)a->rows;
+    if (first > n || length > n - first)
+        return false;
+    spectral_scalar *columns = chains->columns + first * n;
+    memcpy(columns + (length - 1) * n, kernel->data + best * n, n * sizeof(*columns));
+    for (size_t k = length - 1; k > 0; --k) {
+        apply(shifted, columns + k * n, columns + (k - 1) * n, n);
+        // Scale the entire chain together to preserve N*p[k] = p[k-1].
+        const double norm = vector_norm(columns + (k - 1) * n, n);
+        if (norm > 1)
+            for (size_t i = (k - 1) * n; i < length * n; ++i)
+                columns[i] /= norm;
+    }
+    if (!chain_residual(a, eigenvalue, columns, length, tolerance, 32 * n * DBL_EPSILON))
+        return false;
+    for (size_t k = 0; k < length; ++k) {
+        chains->diagonal[first + k] = eigenvalue;
+        chains->linked[first + k] = k > 0;
+    }
+    return true;
+}
+
+// Work from the longest chain to the shortest, selecting independent heads.
+static bool recover_chains(const matrix *a, const Cluster *cluster, const spectral_scalar *shifted,
+                           const spectral_scalar *normalized, const Basis *kernels,
+                           const size_t *increments, size_t longest, double tolerance, Chains *chains)
+{
+    const size_t n = (size_t)a->rows;
+    bool ok = false;
+    Basis heads = {malloc(cluster->multiplicity * n * sizeof(*heads.data)), 0};
+    spectral_scalar *candidates = malloc(cluster->multiplicity * n * sizeof(*candidates));
+    spectral_scalar *head = malloc(n * sizeof(*head));
+    spectral_scalar *best_head = malloc(n * sizeof(*best_head));
+    if (!heads.data || !candidates || !head || !best_head)
+        goto cleanup;
+
+    size_t first = chains->used;
+    for (size_t length = longest; length > 0; --length) {
+        const size_t count = increments[length - 1] - increments[length];
+        if (count == 0)
+            continue;
+        const Basis *kernel = kernels + length - 1;
+        double max_norm = 0;
+        for (size_t i = 0; i < kernel->count; ++i) {
+            spectral_scalar *candidate = candidates + i * n;
+            memcpy(candidate, kernel->data + i * n, n * sizeof(*candidate));
+            for (size_t k = 1; k < length; ++k) {
+                apply(normalized, candidate, head, n);
+                memcpy(candidate, head, n * sizeof(*candidate));
+            }
+            max_norm = fmax(max_norm, vector_norm(candidate, n));
+        }
+
+        for (size_t taken = 0; taken < count; ++taken) {
+            size_t best = 0;
+            double best_norm = 0;
+            for (size_t i = 0; i < kernel->count; ++i) {
+                memcpy(head, candidates + i * n, n * sizeof(*head));
+                remove_projections(head, &heads, n);
+                remove_projections(head, &heads, n);
+                const double norm = vector_norm(head, n);
+                if (norm > best_norm) {
+                    best = i;
+                    best_norm = norm;
+                    memcpy(best_head, head, n * sizeof(*best_head));
+                }
+            }
+            if (best_norm <= tolerance * max_norm ||
+                !append_chain(a, shifted, kernel, best, length, cluster->center,
+                              tolerance, chains, first))
+                goto cleanup;
+            for (size_t i = 0; i < n; ++i)
+                heads.data[heads.count * n + i] = best_head[i] / best_norm;
+            ++heads.count;
+            first += length;
+        }
+    }
+    chains->used = first;
+    ok = true;
+
+cleanup:
+    free(heads.data);
+    free(candidates);
+    free(head);
+    free(best_head);
+    return ok;
+}
+
+// Use successive kernel dimensions to infer block lengths within one cluster.
+static bool append_chains(const matrix *a, const Cluster *cluster, double tolerance,
+                          bool equilibrate, Chains *chains)
+{
+    const size_t n = (size_t)a->rows;
+    const size_t bytes = n * n * sizeof(spectral_scalar);
+    bool ok = false;
+    spectral_scalar *shifted = malloc(bytes);
+    spectral_scalar *normalized = malloc(bytes);
+    spectral_scalar *power = malloc(bytes);
+    spectral_scalar *work = malloc(bytes);
+    spectral_scalar *absolute = equilibrate ? malloc(bytes) : NULL;
+    spectral_scalar *bounds = equilibrate ? malloc(bytes) : NULL;
+    Basis *kernels = calloc(cluster->multiplicity, sizeof(*kernels));
+    size_t *increments = calloc(cluster->multiplicity + 1, sizeof(*increments));
+    if (!shifted || !normalized || !power || !work || !kernels || !increments ||
+        (equilibrate && (!absolute || !bounds)))
+        goto cleanup;
+
+    double scale = 0;
+    for (size_t i = 0; i < n; ++i) {
+        double row_sum = 0;
+        for (size_t j = 0; j < n; ++j) {
+            spectral_scalar *entry = shifted + i * n + j;
+            *entry = a->data[i * n + j];
+            if (i == j)
+                *entry -= cluster->center;
+            row_sum += cabs(*entry);
+        }
+        scale = fmax(scale, row_sum);
+    }
+    if (scale == 0)
+        scale = 1;
+    for (size_t i = 0; i < n * n; ++i) {
+        normalized[i] = shifted[i] / scale;
+        power[i] = normalized[i];
+        if (equilibrate) {
+            absolute[i] = cabs(normalized[i]);
+            bounds[i] = absolute[i];
+        }
+    }
+
+    // dim ker(N^k) - dim ker(N^(k-1)) counts blocks of size at least k.
+    size_t nullity = 0, longest = 0;
+    for (size_t k = 1; k <= cluster->multiplicity; ++k) {
+        Basis *kernel = kernels + k - 1;
+        if (!null_space(power, bounds, a->rows, tolerance, 16 * k * n * DBL_EPSILON, kernel) ||
+            kernel->count <= nullity || kernel->count > cluster->multiplicity)
+            goto cleanup;
+        increments[k - 1] = kernel->count - nullity;
+        if (k > 1 && increments[k - 1] > increments[k - 2])
+            goto cleanup;
+        nullity = kernel->count;
+        if (nullity == cluster->multiplicity) {
+            longest = k;
+            break;
+        }
+        multiply(power, normalized, work, n);
+        memcpy(power, work, bytes);
+        if (equilibrate) {
+            multiply(bounds, absolute, work, n);
+            memcpy(bounds, work, bytes);
+        }
+    }
+    if (longest > 0)
+        ok = recover_chains(a, cluster, shifted, normalized, kernels, increments,
+                            longest, tolerance, chains);
+
+cleanup:
+    if (kernels)
+        for (size_t k = 0; k < cluster->multiplicity; ++k)
+            free(kernels[k].data);
+    free(kernels);
+    free(increments);
+    free(shifted);
+    free(normalized);
+    free(power);
+    free(work);
+    free(absolute);
+    free(bounds);
+    return ok;
+}
+
+// Group nearby roots in a tree so uncertain clusters can be split and retried.
+static Cluster *cluster_tree(const spectral_scalar *eigenvalues, size_t n)
+{
+    Cluster *tree = malloc((2 * n - 1) * sizeof(*tree));
+    size_t *active = malloc(n * sizeof(*active));
+    if (!tree || !active) {
+        free(tree);
+        free(active);
+        return NULL;
+    }
+    size_t next = n;
+    for (size_t i = 0; i < n; ++i) {
+        active[i] = i;
+        tree[i] = (Cluster){eigenvalues[i], 1, 0, 0, 0};
+    }
+    for (size_t count = n; count > 1; --count) {
+        size_t first = 0, second = 1;
+        double nearest = INFINITY;
+        for (size_t i = 0; i < count; ++i) {
+            for (size_t j = i + 1; j < count; ++j) {
+                const double distance = cabs(tree[active[i]].center - tree[active[j]].center);
+                if (distance < nearest) {
+                    first = i;
+                    second = j;
+                    nearest = distance;
+                }
+            }
+        }
+        const Cluster *left = tree + active[first], *right = tree + active[second];
+        const size_t multiplicity = left->multiplicity + right->multiplicity;
+        const spectral_scalar center = left->center == right->center ? left->center :
+            ((double)left->multiplicity * left->center +
+             (double)right->multiplicity * right->center) / (double)multiplicity;
+        const double radius = fmax(left->radius + cabs(left->center - center),
+                                   right->radius + cabs(right->center - center));
+        tree[next] = (Cluster){center, multiplicity, active[first], active[second], radius};
+        active[first] = next++;
+        memmove(active + second, active + second + 1, (count - second - 1) * sizeof(*active));
+    }
+    free(active);
+    return tree;
+}
+
+// Write one ordinary eigenvector as a Jordan chain of length one.
+static bool append_eigenvector(const spectral_scalar *vectors, spectral_scalar value,
+                               size_t j, size_t n, Chains *chains)
+{
+    if (chains->used >= n)
+        return false;
+    const size_t column = chains->used++;
+    for (size_t i = 0; i < n; ++i)
+        chains->columns[column * n + i] = vectors[i * n + j];
+    chains->diagonal[column] = value;
+    chains->linked[column] = false;
+    return true;
+}
+
+// Try the current eigenvalue cluster and recurse into its children on failure.
+static bool build_chains(const matrix *a, const Cluster *tree, size_t index,
+                         const spectral_scalar *vectors, double scale, double tolerance,
+                         bool triangular, Chains *chains)
+{
+    const Cluster *cluster = tree + index;
+    if (cluster->multiplicity == 1)
+        return append_eigenvector(vectors, cluster->center, index, (size_t)a->rows, chains);
+
+    // A size-k block can split by O(epsilon^(1/k)) in the eigensolver.
+    // A candidate cluster must pass the numerical rank and residual checks.
+    const double split = 8 * pow(DBL_EPSILON, 1.0 / cluster->multiplicity);
+    const double radius_limit = triangular ? 0 : scale * (tolerance + split);
+    if (cluster->radius <= radius_limit &&
+        (append_chains(a, cluster, tolerance, false, chains) ||
+         append_chains(a, cluster, tolerance, true, chains)))
+        return true;
+    return build_chains(a, tree, cluster->left, vectors, scale, tolerance, triangular, chains) &&
+           build_chains(a, tree, cluster->right, vectors, scale, tolerance, triangular, chains);
+}
+
+// Switch between row-major and column-major storage in place.
+static void transpose_square(spectral_scalar *data, size_t n)
+{
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < i; ++j) {
+            const spectral_scalar tmp = data[i * n + j];
+            data[i * n + j] = data[j * n + i];
+            data[j * n + i] = tmp;
+        }
+}
+
+// Verify basis independence and chain residuals after single-precision rounding.
+static bool is_exported_form_valid(const matrix *a, const complex_matrix *jordan,
+                                   const complex_matrix *basis, Chains *chains, double tolerance)
+{
+    const size_t n = (size_t)a->rows;
+    for (size_t j = 0; j < n; ++j)
+        for (size_t i = 0; i < n; ++i) {
+            const Complex entry = basis->data[i * n + j];
+            chains->columns[j * n + i] = entry.real + I * (double)entry.imag;
+        }
+    if (!independent(chains->columns, a->rows, tolerance))
+        return false;
+    size_t first = 0;
+    while (first < n) {
+        size_t end = first + 1;
+        while (end < n && chains->linked[end])
+            ++end;
+        const Complex diagonal = jordan->data[first * n + first];
+        const spectral_scalar eigenvalue = diagonal.real + I * (double)diagonal.imag;
+        if (!chain_residual(a, eigenvalue, chains->columns + first * n, end - first,
+                            tolerance, 4 * n * FLT_EPSILON))
+            return false;
+        first = end;
+    }
+    return true;
+}
+
+// Compute a Jordan matrix and generalized eigenbasis, then verify both outputs.
+bool Jordan_Form(const matrix *input, complex_matrix *jordan, complex_matrix *basis,
+                 double tolerance)
+{
+    if (!jordan || !basis || jordan == basis ||
+        !isfinite(tolerance) || tolerance <= 0 || tolerance >= 1)
+        return false;
+
+    spectral_scalar *values = NULL, *vectors = NULL;
+    if (!spectral_compute_eigenpairs(input, &values, &vectors))
+        return false;
+
+    const size_t n = (size_t)input->rows;
+    bool ok = false;
+    Chains chains = {0};
+    Cluster *tree = NULL;
+    spectral_scalar *j = NULL;
+    complex_matrix new_j = {0}, new_p = {0};
+    if (n == 0 || n > SIZE_MAX / n / sizeof(spectral_scalar) ||
+        n > SIZE_MAX / sizeof(*tree) / 2 || n > SIZE_MAX / sizeof(double) / 5)
+        goto cleanup;
+
+    // The eigensolver wrapper returns row-major right eigenvectors.
+    // Test independence in column-major storage before resolving chains.
+    transpose_square(vectors, n);
+    const bool diagonalizable = independent(vectors, input->rows, sqrt(tolerance));
+    transpose_square(vectors, n);
+    chains.columns = malloc(n * n * sizeof(*chains.columns));
+    chains.diagonal = malloc(n * sizeof(*chains.diagonal));
+    chains.linked = malloc(n * sizeof(*chains.linked));
+    if (!chains.columns || !chains.diagonal || !chains.linked)
+        goto cleanup;
+
+    if (diagonalizable) {
+        for (size_t i = 0; i < n; ++i)
+            if (!append_eigenvector(vectors, values[i], i, n, &chains))
+                goto cleanup;
+    } else {
+        double scale = 0;
+        bool upper = true, lower = true;
+        for (size_t i = 0; i < n; ++i) {
+            for (size_t k = 0; k < n; ++k) {
+                const double entry = input->data[i * n + k];
+                scale = fmax(scale, fabs(entry));
+                if (entry != 0 && i > k)
+                    upper = false;
+                if (entry != 0 && k > i)
+                    lower = false;
+            }
+        }
+        // Triangular matrices already have exact eigenvalues on the diagonal.
+        const bool triangular = upper || lower;
+        tree = cluster_tree(values, n);
+        if (!tree)
+            goto cleanup;
+        Cluster *root = tree + (2 * n - 2);
+        if (n > 1 && !triangular) {
+            // The trace gives a more accurate center for the entire spectrum.
+            long double trace = 0;
+            for (size_t i = 0; i < n; ++i)
+                trace += input->data[i * n + i];
+            const double center = (double)(trace / n);
+            root->radius += cabs(root->center - center);
+            root->center = center;
+        }
+        if (!build_chains(input, tree, 2 * n - 2, vectors, scale, tolerance, triangular, &chains))
+            goto cleanup;
+    }
+    if (chains.used != n)
+        goto cleanup;
+
+    j = calloc(n * n, sizeof(*j));
+    if (!j)
+        goto cleanup;
+    for (size_t i = 0; i < n; ++i) {
+        j[i * n + i] = chains.diagonal[i];
+        if (i > 0 && chains.linked[i])
+            j[(i - 1) * n + i] = 1;
+    }
+    transpose_square(chains.columns, n);
+    if (!spectral_export_complex_matrix(input->rows, input->cols, j, &new_j) ||
+        !spectral_export_complex_matrix(input->rows, input->cols, chains.columns, &new_p) ||
+        !is_exported_form_valid(input, &new_j, &new_p, &chains, tolerance))
+        goto cleanup;
+
+    Free_Complex_Matrix(jordan);
+    Free_Complex_Matrix(basis);
+    *jordan = new_j;
+    *basis = new_p;
+    ok = true;
+
+cleanup:
+    if (!ok) {
+        Free_Complex_Matrix(&new_j);
+        Free_Complex_Matrix(&new_p);
+    }
+    free(j);
+    free(tree);
+    free(chains.columns);
+    free(chains.diagonal);
+    free(chains.linked);
+    free(values);
+    free(vectors);
+    return ok;
 }

@@ -3,8 +3,9 @@
 
 #include "Complex.h"
 
-// Owns row-major data. Initialize with {0}, then release with
-// Free_Complex_Matrix. Do not shallow-copy a matrix that owns data.
+// Owns its element buffer. Element (row, col) is at data[row * cols + col].
+// Initialize with {0}, keep ownership in one object, and release the buffer
+// with Free_Complex_Matrix.
 typedef struct {
     int rows;
     int cols;

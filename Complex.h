@@ -4,7 +4,7 @@
 * @author  Jean Sawma
 * @version V1.0
 * @date    12-29-2024
-* @brief   Header file
+* @brief   Complex scalar type and arithmetic
 ******************************************************************************
 */
 
@@ -12,12 +12,11 @@
 #ifndef COMPLEX_H
 #define COMPLEX_H
 
+// A single-precision complex scalar with real and imaginary components.
 typedef struct {
     float real;
     float imag;
 } Complex;
-
-// Function prototypes
 
 /**
  * Creates a complex number with given real and imaginary parts.
@@ -54,20 +53,20 @@ Complex multiplyComplex(Complex a, Complex b);
 /**
  * Divides the first complex number by the second.
  * @param a The first complex number.
- * @param b The second complex number.
+ * @param b The nonzero divisor.
  * @return The quotient of the two complex numbers.
  */
 Complex divideComplex(Complex a, Complex b);
 
 /**
- * Calculates the magnitude of a complex number.
+ * Calculates the Euclidean magnitude of a complex number.
  * @param a The complex number.
  * @return The magnitude of the complex number.
  */
 float magnitudeComplex(Complex a);
 
 /**
- * Prints a complex number in the form "a + bi" or "a - bi".
+ * Prints "a + bi" or "a - bi" to stdout with two decimal places and a newline.
  * @param a The complex number to print.
  */
 void printComplex(Complex a);
@@ -75,27 +74,27 @@ void printComplex(Complex a);
 
 /**
  * Adds the second complex number to the first and assigns the result to the first.
- * @param a Pointer to the first complex number.
+ * @param a Valid pointer to the value to update.
  * @param b The second complex number.
  */
 void addAssignComplex(Complex* a, Complex b);
 
 /**
  * Subtracts the second complex number from the first and assigns the result to the first.
- * @param a Pointer to the first complex number.
+ * @param a Valid pointer to the value to update.
  * @param b The second complex number.
  */
 void subtractAssignComplex(Complex* a, Complex b);
 
 /**
  * Divides the first complex number by the second and assigns the result to the first.
- * @param a Pointer to the first complex number.
- * @param b The second complex number.
+ * @param a Valid pointer to the value to update.
+ * @param b The nonzero divisor.
  */
 void divideAssignComplex(Complex* a, Complex b);
 
 /**
- * Checks if two complex numbers are equal.
+ * Compares real and imaginary components using exact floating-point equality.
  * @param a The first complex number.
  * @param b The second complex number.
  * @return 1 if the complex numbers are equal, 0 otherwise.

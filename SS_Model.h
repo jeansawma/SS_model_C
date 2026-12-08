@@ -70,7 +70,7 @@ typedef struct {
 
 }SS_Model_Simple;
 
-//Init function
+// Zero the inline arrays and accept dimensions that fit all four matrices.
 void Init_SS_Model_Simple(SS_Model_Simple *SS, int n, int p, int q);
 
 
@@ -79,17 +79,23 @@ void Init_SS_Model_Simple(SS_Model_Simple *SS, int n, int p, int q);
 // C(q,n), D(q,p). The checked initializer returns false and clears the model
 // on invalid dimensions or allocation failure. Use it with a new/deleted model.
 bool Try_Init_SS_Model(SS_Model *model, int n, int p, int q);
+// Check the dynamic model's dimensions and matrix storage.
 bool Is_Valid_SS_Model(const SS_Model *model);
+// Check that the declared matrix shapes fit the inline arrays.
 bool Is_Valid_SS_Model_Simple(const SS_Model_Simple *model);
 
 // Buffers must have the exact advertised lengths. Rows are stored contiguously.
 // The destination may alias an input vector. Failure leaves it unchanged.
+// Write the n components of A*x + B*u for a dynamic model.
 bool SS_State_Equation(const SS_Model *model, const float *x, size_t x_count,
                        const float *u, size_t u_count, float *result, size_t count);
+// Write the n components of A*x + B*u for a fixed-capacity model.
 bool SS_State_Equation_Simple(const SS_Model_Simple *model, const float *x, size_t x_count,
                               const float *u, size_t u_count, float *result, size_t count);
+// Write the q components of C*x + D*u for a dynamic model.
 bool SS_Output(const SS_Model *model, const float *x, size_t x_count,
                const float *u, size_t u_count, float *y, size_t y_count);
+// Write the q components of C*x + D*u for a fixed-capacity model.
 bool SS_Output_Simple(const SS_Model_Simple *model, const float *x, size_t x_count,
                       const float *u, size_t u_count, float *y, size_t y_count);
 
@@ -97,21 +103,29 @@ typedef enum { SS_CONTINUOUS, SS_DISCRETE } SS_Time_Domain;
 
 // Continuous uses one RK4 step with a positive finite dt and constant input.
 // Discrete uses x[k+1] = Ax[k] + Bu[k] and ignores dt.
+// Write the next state for a dynamic model.
 bool SS_Step(const SS_Model *model, SS_Time_Domain domain, float dt,
              const float *x, size_t x_count, const float *u, size_t u_count,
              float *next, size_t next_count);
+// Write the next state for a fixed-capacity model.
 bool SS_Step_Simple(const SS_Model_Simple *model, SS_Time_Domain domain, float dt,
                     const float *x, size_t x_count, const float *u, size_t u_count,
                     float *next, size_t next_count);
 
 // Return newly allocated matrices. Release with deleteMatrix. NULL on failure.
+// Return the controllability matrix with n block columns.
 matrix *SS_Controllability_Matrix(const SS_Model *model);
+// Return the observability matrix with n block rows.
 matrix *SS_Observability_Matrix(const SS_Model *model);
 // Rank checks use a nonnegative tolerance relative to the largest entry.
 // The one-argument checks use a relative tolerance of 1e-7.
+// Check controllability with the default tolerance.
 bool SS_Is_Controllable(const SS_Model *model);
+// Check observability with the default tolerance.
 bool SS_Is_Observable(const SS_Model *model);
+// Check controllability with a custom relative tolerance.
 bool SS_Is_Controllable_With_Tolerance(const SS_Model *model, double tolerance);
+// Check observability with a custom relative tolerance.
 bool SS_Is_Observable_With_Tolerance(const SS_Model *model, double tolerance);
 
 // G(point) = C(point*I - A)^(-1)B + D, row-major q by p.
@@ -125,7 +139,9 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *result,
 // order. In continuous time these are s-plane poles, and in discrete time
 // they are z-plane poles. Hidden modes of a nonminimal realization are included.
 // count must equal n. Failure leaves poles unchanged.
+// Compute the poles of a dynamic model.
 bool SS_Poles(const SS_Model *model, Complex *poles, size_t count);
+// Compute the poles of a fixed-capacity model.
 bool SS_Poles_Simple(const SS_Model_Simple *model, Complex *poles, size_t count);
 
 #endif /* SS_MODEL_H */

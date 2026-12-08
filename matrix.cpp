@@ -4,7 +4,7 @@
 * @author  jean Sawma
 * @version V1.0
 * @date    09-13-2019
-* @brief   source file
+* @brief   Real matrix storage and arithmetic
 ******************************************************************************
 */
 
@@ -16,12 +16,14 @@
 #include <limits.h>
 #include <stdint.h>
 
+// Check element-count and allocation-size bounds before forming products.
 static bool valid_dimensions(int rows, int cols)
 {
 	return rows > 0 && cols > 0 && rows <= INT_MAX / cols &&
 	       (size_t)(rows * cols) <= SIZE_MAX / sizeof(float);
 }
 
+// Check that a matrix describes a nonempty buffer of a supported shape.
 static bool has_storage(const matrix *m)
 {
 	return m && m->data && valid_dimensions(m->rows, m->cols);
@@ -43,6 +45,7 @@ matrix * newMatrix(int rows, int cols) {
 	return m;
 }
 
+// Allocate a matrix with all elements set to zero.
 matrix * newZeros(int rows, int cols)
 {
 	matrix *m = newMatrix(rows, cols);
@@ -51,6 +54,7 @@ matrix * newZeros(int rows, int cols)
 			m->data[i] = 0.0f;
 	return m;
 }
+// Allocate a matrix with all elements set to one.
 matrix * newOnes(int rows, int cols)
 {
 	matrix *m = newMatrix(rows, cols);
@@ -61,6 +65,7 @@ matrix * newOnes(int rows, int cols)
 	return m;
 }
 
+// Allocate a matrix with ones on its main diagonal and zeros elsewhere.
 matrix * newIdentity(int rows, int cols)
 {
 	matrix *m = newZeros(rows, cols);
@@ -72,44 +77,32 @@ matrix * newIdentity(int rows, int cols)
 }
 
 
-/* Deletes a matrix.  Returns 0 if successful and 1 if mtx
-* is NULL.
-*/
+// Free a heap-allocated matrix and its element buffer.
 int deleteMatrix(matrix * mtx) {
 	if (!mtx) return 1;
-	// free mtx's data
-	//assert(mtx->data);
 	free(mtx->data);
-	// free mtx itself
 	free(mtx);
 	return 0;
 }
 
 
-/* Copies a matrix.  Returns NULL on invalid input or allocation failure.
-*/
+// Allocate an independent copy of the matrix and its elements.
 matrix * copyMatrix(matrix * mtx) {
 	if (!has_storage(mtx)) return NULL;
 
-	// create a new matrix to hold the copy
 	matrix * cp = newMatrix(mtx->rows, mtx->cols);
 	if (!cp) return NULL;
 
-	// copy mtx's data to cp's data
 	memcpy(cp->data, mtx->data,
 		mtx->rows * mtx->cols * sizeof(float));
 
 	return cp;
 }
 
-/* Sets the (row, col) element of mtx to val.  Returns 0 if
-* successful, 1 if mtx is NULL, and 2 if row or col are
-* outside of the dimensions of mtx.
-*/
+// Write a value at validated zero-based row and column indices.
 int setElement(matrix * mtx, int row, int col, float val)
 {
-	if (!mtx) return 1;
-	//assert(mtx->data);
+	if (!has_storage(mtx)) return 1;
 	if (row < 0 || row >= mtx->rows ||
 		col < 0 || col >= mtx->cols)
 		return 2;
@@ -118,15 +111,10 @@ int setElement(matrix * mtx, int row, int col, float val)
 	return 0;
 }
 
-/* Sets the reference val to the value of the (row, col)
-* element of mtx.  Returns 0 if successful, 1 if either
-* mtx or val is NULL, and 2 if row or col are outside of
-* the dimensions of mtx.
-*/
+// Read an element into val after validating storage and indices.
 int getElement(matrix * mtx, int row, int col,
 	float * val) {
-	if (!mtx || !val) return 1;
-	//assert(mtx->data);
+	if (!has_storage(mtx) || !val) return 1;
 	if (row < 0 || row >= mtx->rows ||
 		col < 0 || col >= mtx->cols)
 		return 2;
@@ -155,13 +143,17 @@ int TransmitMatrix(matrix * mtx, void(*transmit)(char*, unsigned int, unsigned l
 }
 
 
-// Compute the sum of two matrices
+// Copy enough row-major elements from mtx2 to fill mtx1.
 void equal_mat(matrix * mtx1, matrix * mtx2)
 {
-	for (int i = 0; i < mtx1->rows*mtx1->cols; i++)
-		mtx1->data[i] = mtx2->data[i];
+	if (!has_storage(mtx1) || !has_storage(mtx2)) return;
+
+	size_t count = (size_t)mtx1->rows * mtx1->cols;
+	if (count > (size_t)mtx2->rows * mtx2->cols) return;
+	memmove(mtx1->data, mtx2->data, count * sizeof(*mtx1->data));
 }
 
+// Allocate a transpose by swapping the row and column indices.
 matrix* transpose(matrix * in)
 {
 	if (!has_storage(in)) return NULL;
@@ -176,6 +168,7 @@ matrix* transpose(matrix * in)
 }
 
 
+// Allocate the elementwise negation of the input matrix.
 matrix * Mmatrix(matrix * mtx1)
 {
 	if (!has_storage(mtx1)) return NULL;
@@ -188,6 +181,7 @@ matrix * Mmatrix(matrix * mtx1)
 }
 
 
+// Add corresponding elements of two same-shaped matrices.
 matrix * sum(matrix * mtx1, matrix * mtx2)
 {
 	if (!has_storage(mtx1) || !has_storage(mtx2) ||
@@ -203,6 +197,7 @@ matrix * sum(matrix * mtx1, matrix * mtx2)
 }
 
 
+// Subtract the second matrix from the first element by element.
 matrix * sub(matrix * mtx1, matrix * mtx2)
 {
 	if (!has_storage(mtx1) || !has_storage(mtx2) ||
@@ -217,6 +212,7 @@ matrix * sub(matrix * mtx1, matrix * mtx2)
 	return result;
 }
 
+// Allocate the product of two matrices using row-by-column dot products.
 matrix * product(matrix * mtx1, matrix * mtx2)
 {
 	if (!has_storage(mtx1) || !has_storage(mtx2) || mtx1->cols != mtx2->rows)
@@ -237,7 +233,7 @@ matrix * product(matrix * mtx1, matrix * mtx2)
 }
 
 
-// Compute the product of two matrices
+// Allocate a matrix with each input element multiplied by a scalar.
 matrix * product_cst(matrix * mtx1, float a)
 {
 	if (!has_storage(mtx1)) return NULL;
@@ -253,6 +249,7 @@ matrix * product_cst(matrix * mtx1, float a)
 	return mult;
 }
 
+// Invert a square matrix by Gauss-Jordan elimination on [A | I].
 matrix * Inv_Mat(matrix * mtx1, int * state)
 {
 	if (!state) return NULL;
@@ -268,7 +265,7 @@ matrix * Inv_Mat(matrix * mtx1, int * state)
 		for (int j = 0; j < nbl; j++)
 			a->data[2 * i*nbl + j] = mtx1->data[i*nbl + j];
 
-	/* Augmenting Identity Matrix of Order n */
+	// Fill the right half of the augmented matrix with the identity.
 	for (int i = 0; i < nbl; i++)
 	{
 		for (int j = 0; j < nbl; j++)
@@ -280,7 +277,7 @@ matrix * Inv_Mat(matrix * mtx1, int * state)
 		}
 	}
 
-	/* Applying Gauss Jordan Elimination */
+	// Eliminate the off-diagonal entries using a nonzero pivot in each column.
 	float ratio = 0.f;
 	int cnt = 0;
 	for (int i = 0; i < nbl; i++)
@@ -310,7 +307,7 @@ matrix * Inv_Mat(matrix * mtx1, int * state)
 		}
 	}
 
-	/* Row Operation to Make Principal Diagonal to 1 */
+	// Scale each row to make the left half the identity.
 	float temp = 0.f;
 	for (int i = 0; i < nbl; i++)
 	{

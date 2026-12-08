@@ -6,12 +6,29 @@ Fortran calling convention.
 
 ## Build and test
 
-The source and test files use the `.cpp` extension. The Makefile compiles
-them as C11 with `-x c`. Run `make test` with a C11 compiler, Make, and
-LAPACK installed. On Debian or Ubuntu, the development package is
-`liblapack-dev`. To select a library, override `LAPACK_LIBS`, for example `make test LAPACK_LIBS="-llapack -lblas"`.
+From the repository directory, run
+
+```sh
+make test
+```
+
+The runner prints results for the real matrix, spectral, and state-space
+test groups. It exits with a nonzero status and the failing check if a test
+fails.
+
+The source files use the `.cpp` extension. The Makefile uses
+`cc -x c -std=c11`. For an IDE or a custom build, select C11 as the
+language for these sources. GCC and Clang use `-x c -std=c11` for this.
+
+The full test build requires LAPACK and BLAS. On Debian or Ubuntu, install
+`liblapack-dev`. To select a library, override `LAPACK_LIBS`, for example
+`make test LAPACK_LIBS="-llapack -lblas"`. Unresolved `dgeev_` or `zgesvd_`
+symbols indicate a missing or incompatible LAPACK link.
 
 ## Spectral functions
+
+`matrix.h` declares the spectral functions. Their implementations and complex
+matrix storage helpers are in `ComplexMatrix.cpp`.
 
 - `Eigenvalues` writes the spectrum of a real square matrix, including
   algebraic multiplicity. Allocate one `Complex` per row. The output order is

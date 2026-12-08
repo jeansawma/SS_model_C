@@ -1,3 +1,9 @@
+/*
+ * Run the full regression suite from the repository root with `make test`.
+ * The Makefile compiles this .cpp file in C11 mode. The runner prints each
+ * test group and exits with a failure status at the first failed check.
+ */
+
 #include "SS_Model.h"
 #include "ComplexMatrix.h"
 
@@ -14,6 +20,7 @@ enum { MAX_TEST_ORDER = 4 };
 
 static const double jordan_tolerance = 1e-8;
 
+// Report a failed assertion and stop the test run.
 static void check(bool condition, const char *message)
 {
     if (!condition) {
@@ -22,11 +29,13 @@ static void check(bool condition, const char *message)
     }
 }
 
+// Compare real results against the caller's absolute error tolerance.
 static bool near_with_tolerance(double actual, double expected, double tolerance)
 {
     return fabs(actual - expected) <= tolerance;
 }
 
+// Compare real results using the suite's default absolute tolerance.
 static bool near(double actual, double expected)
 {
     return near_with_tolerance(actual, expected, 1e-6);
@@ -35,6 +44,7 @@ static bool near(double actual, double expected)
 static char transmitted[FLT_MAX_10_EXP + 24];
 static size_t transmitted_size;
 
+// Collect the matrix transmission callback's bytes for comparison.
 static void capture_transmit(char *bytes, unsigned int length, unsigned long timeout)
 {
     (void)timeout;
@@ -44,6 +54,7 @@ static void capture_transmit(char *bytes, unsigned int length, unsigned long tim
     transmitted[transmitted_size] = '\0';
 }
 
+// Check allocation limits, transmission formatting, and inverse pivoting.
 static void test_matrix_edge_cases(void)
 {
     check(!newOnes(INT_MAX, 2) && !newIdentity(INT_MAX, 2),
@@ -52,6 +63,7 @@ static void test_matrix_edge_cases(void)
     float data[] = {FLT_MAX};
     matrix scalar = {1, 1, data};
     char expected[sizeof(transmitted)];
+    transmitted_size = 0;
     snprintf(expected, sizeof(expected), "% 6.2f \r\n", (double)FLT_MAX);
     check(TransmitMatrix(&scalar, capture_transmit) == 0 &&
           strcmp(transmitted, expected) == 0, "transmit the largest finite float");
@@ -69,18 +81,35 @@ static void test_matrix_edge_cases(void)
           near(inverse->data[1], 1) && near(inverse->data[2], 0.5) &&
           near(inverse->data[3], 0), "inverse handles a zero diagonal pivot");
     deleteMatrix(inverse);
+
+    matrix missing_storage = {1, 1, NULL};
+    float value = 7.0f;
+    check(getElement(&missing_storage, 0, 0, &value) != 0 && value == 7.0f &&
+          setElement(&missing_storage, 0, 0, value) != 0,
+          "reject element access with missing storage");
+    equal_mat(&singular, &scalar);
+    check(singular_data[0] == 1 && singular_data[3] == 4,
+          "copy rejects a source shorter than the destination");
+
+    const Complex large = createComplex(1e20f, 1e20f);
+    const Complex quotient = divideComplex(large, large);
+    check(isfinite(magnitudeComplex(large)) && near(quotient.real, 1) &&
+          near(quotient.imag, 0), "large complex magnitude and division stay finite");
 }
 
+// Convert the public Complex value to a C11 complex value for calculations.
 static double complex as_scalar(Complex value)
 {
     return (double)value.real + (double)value.imag * I;
 }
 
+// Calculate the squared magnitude of a complex number.
 static double norm_squared(double complex value)
 {
     return creal(value) * creal(value) + cimag(value) * cimag(value);
 }
 
+// Match eigenvalues within tolerance regardless of order, including repeats.
 static bool same_spectrum(const Complex *actual, const double complex *expected, size_t count)
 {
     check(count <= MAX_TEST_ORDER, "test spectrum fits match buffer");
@@ -97,6 +126,7 @@ static bool same_spectrum(const Complex *actual, const double complex *expected,
     return true;
 }
 
+// Check a real eigenvalue, a conjugate pair, and their normalized right eigenvectors.
 static void test_eigenpairs(void)
 {
     // Similar to the direct sum of a rotation/dilation block and [-2].
@@ -137,9 +167,9 @@ static void test_eigenpairs(void)
           "repeated complex matrix release clears the output");
 }
 
+// Verify that each Jordan basis column adds a linearly independent direction.
 static void check_independent_basis(const complex_matrix *basis)
 {
-    // Orthogonalize each column to check whether it adds an independent direction.
     const int order = basis->rows;
     double complex orthonormal[MAX_TEST_ORDER][MAX_TEST_ORDER] = {{0}};
     for (int col = 0; col < order; ++col) {
@@ -166,6 +196,7 @@ static void check_independent_basis(const complex_matrix *basis)
     }
 }
 
+// Check the Jordan spectrum, block structure, and the identity A * P = P * J.
 static void check_jordan(float *a, int order, const double complex *expected, int expected_links,
                          complex_matrix *jordan, complex_matrix *basis)
 {
@@ -205,6 +236,7 @@ static void check_jordan(float *a, int order, const double complex *expected, in
     check_independent_basis(basis);
 }
 
+// Exercise real and complex Jordan forms, including repeated and defective eigenvalues.
 static void test_jordan_form(void)
 {
     complex_matrix jordan = {0}, basis = {0};
@@ -228,6 +260,7 @@ static void test_jordan_form(void)
     Free_Complex_Matrix(&basis);
 }
 
+// Verify that invalid spectral calls reject the input and preserve existing outputs.
 static void test_invalid_spectral_inputs(void)
 {
     float a[] = {1, 0};
@@ -256,6 +289,7 @@ static void test_invalid_spectral_inputs(void)
     Free_Complex_Matrix(&basis);
 }
 
+// Test dynamic-model initialization, evaluation, stepping, ranks, and transfer response.
 static void test_dynamic_model(void)
 {
     SS_Model model = {0};
@@ -314,6 +348,7 @@ static void test_dynamic_model(void)
     check(!Is_Valid_SS_Model(&model), "repeated deletion clears model");
 }
 
+// Test transfer response and rank checks with multiple inputs and outputs.
 static void test_mimo_model(void)
 {
     SS_Model model = {0};
@@ -333,6 +368,7 @@ static void test_mimo_model(void)
     Delete_SS_Model(&model, 1, 2, 2);
 }
 
+// Check fixed-capacity limits and compare a continuous step with the analytic result.
 static void test_simple_model(void)
 {
     SS_Model_Simple model = {0};
@@ -354,6 +390,7 @@ static void test_simple_model(void)
           near_with_tolerance(result, 3 - 2 * exp(-0.1), 2e-7), "RK4 compared with analytic solution");
 }
 
+// Test complex and repeated poles, including hidden modes and invalid output lengths.
 static void test_ss_poles(void)
 {
     SS_Model model = {0};
@@ -379,6 +416,15 @@ static void test_ss_poles(void)
           equalComplex(poles[0], first_pole), "invalid pole requests preserve output");
 }
 
+// Run the eigenvalue, eigenvector, and Jordan form checks.
+static void test_spectral_functions(void)
+{
+    test_eigenpairs();
+    test_jordan_form();
+    test_invalid_spectral_inputs();
+}
+
+// Run the state-space tests for both model types.
 static void Test_SS_Model(void)
 {
     test_dynamic_model();
@@ -387,13 +433,21 @@ static void Test_SS_Model(void)
     test_ss_poles();
 }
 
+// Report progress for one group, including when output is redirected.
+static void run_test_group(const char *name, void (*run)(void))
+{
+    printf("Running %s\n", name);
+    fflush(stdout);
+    run();
+    printf("Passed %s\n", name);
+}
+
+// Run every test group in a standard host executable.
 int main(void)
 {
-    test_matrix_edge_cases();
-    test_eigenpairs();
-    test_jordan_form();
-    test_invalid_spectral_inputs();
-    Test_SS_Model();
+    run_test_group("matrix utilities", test_matrix_edge_cases);
+    run_test_group("eigenvalues, eigenvectors, and Jordan form", test_spectral_functions);
+    run_test_group("state-space models and poles", Test_SS_Model);
     puts("Matrix and state-space tests passed.");
     return EXIT_SUCCESS;
 }
