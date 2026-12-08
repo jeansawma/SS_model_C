@@ -13,13 +13,12 @@
 #define MATRIX_H
 
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __cplusplus
 #include "ComplexMatrix.h"
-#endif
 
 typedef struct {
 	int rows;
@@ -80,7 +79,6 @@ matrix * Inv_Mat(matrix * mtx1,int * state);
 
 
 
-#ifdef __cplusplus
 // Return the eigenvalues of a finite square matrix, with algebraic multiplicity.
 // The values buffer must hold exactly count == input->rows entries. The solver
 // chooses the order and puts complex conjugate pairs next to each other.
@@ -90,18 +88,20 @@ bool Eigenvalues(const matrix *input, Complex *values, size_t count);
 // Each column of the row-major vectors matrix is a unit-norm right eigenvector
 // for the corresponding eigenvalue. A defective matrix can return dependent
 // eigenvectors. The values buffer must be separate from vectors->data.
-// Both outputs are unchanged on failure.
+// Initialize vectors with {0} before the first call and free with
+// Free_Complex_Matrix when finished. The function replaces vectors on
+// success and leaves both outputs unchanged on failure.
 bool Eigen_Decomposition(const matrix *input, Complex *values, size_t count,
                          complex_matrix *vectors);
 
 // Compute J and a basis P with A*P = P*J. Jordan blocks have ones on the
 // superdiagonal. The output objects must be distinct. Relative tolerance
 // must be between 0 and 1 (exclusive) and controls numerical rank decisions.
-// Returns false when a numerical decomposition cannot be verified, leaving
-// both outputs unchanged.
+// Initialize both matrices with {0} and free with Free_Complex_Matrix
+// when finished. Success replaces both matrices. Failure leaves both
+// matrices unchanged, including if the decomposition cannot be verified.
 bool Jordan_Form(const matrix *input, complex_matrix *jordan, complex_matrix *basis,
-                 double tolerance = 1e-8);
-#endif
+                 double tolerance);
 
 #endif /* MATRIX_H */
 

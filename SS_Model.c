@@ -1,0 +1,435 @@
+/**
+******************************************************************************
+* @file    SS_Model.c
+* @author  Jean Sawma
+* @version V1.0
+* @date    09-21-2019
+* @brief   Source file
+******************************************************************************
+*/
+
+#include "SS_Model.h"
+
+#include <complex.h>
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+
+typedef struct {
+    const float *a, *b, *c, *d;
+    size_t n, p, q;
+} ModelView;
+
+static ModelView view(const SS_Model *m)
+{
+    return (ModelView){m->A->data, m->B->data, m->C->data, m->D->data,
+                       (size_t)m->n, (size_t)m->p, (size_t)m->q};
+}
+
+static ModelView simple_view(const SS_Model_Simple *m)
+{
+    return (ModelView){m->A, m->B, m->C, m->D, (size_t)m->n, (size_t)m->p, (size_t)m->q};
+}
+
+static bool has_shape(const matrix *m, int rows, int cols)
+{
+    return rows > 0 && cols > 0 && rows <= INT_MAX / cols &&
+           m && m->data && m->rows == rows && m->cols == cols;
+}
+
+static bool fits(int rows, int cols)
+{
+    return rows > 0 && cols > 0 && rows <= N / cols;
+}
+
+// Compute left*x + right*u using disjoint source and destination buffers.
+static void evaluate(const float *left, const float *right, size_t rows,
+                     ModelView m, const double *x, const float *u, double *out)
+{
+    for (size_t i = 0; i < rows; ++i) {
+        double value = 0;
+        for (size_t j = 0; j < m.n; ++j)
+            value += left[i * m.n + j] * x[j];
+        for (size_t j = 0; j < m.p; ++j)
+            value += (double)right[i * m.p + j] * u[j];
+        out[i] = value;
+    }
+}
+
+static bool representable(double value)
+{
+    return isfinite(value) && fabs(value) <= FLT_MAX;
+}
+
+static bool copy_result(const double *values, size_t count, float *out)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (!representable(values[i]))
+            return false;
+    for (size_t i = 0; i < count; ++i)
+        out[i] = (float)values[i];
+    return true;
+}
+
+static bool apply(ModelView m, bool output, const float *x, size_t nx,
+                  const float *u, size_t nu, float *out, size_t count)
+{
+    if (!x || !u || !out || nx != m.n || nu != m.p || count != (output ? m.q : m.n) ||
+        nx > SIZE_MAX / sizeof(double) || count > SIZE_MAX / sizeof(double) - nx)
+        return false;
+
+    double *state = malloc((nx + count) * sizeof(*state));
+    if (!state)
+        return false;
+    double *values = state + nx;
+    for (size_t i = 0; i < nx; ++i)
+        state[i] = x[i];
+    evaluate(output ? m.c : m.a, output ? m.d : m.b, count, m, state, u, values);
+    const bool ok = copy_result(values, count, out);
+    free(state);
+    return ok;
+}
+
+static bool step(ModelView m, SS_Time_Domain domain, float dt,
+                 const float *x, size_t nx, const float *u, size_t nu, float *out, size_t count)
+{
+    if (domain == SS_DISCRETE)
+        return apply(m, false, x, nx, u, nu, out, count);
+    if (domain != SS_CONTINUOUS || !isfinite(dt) || dt <= 0 || !x || !u || !out ||
+        nx != m.n || nu != m.p || count != m.n || nx > SIZE_MAX / sizeof(double) / 3)
+        return false;
+
+    double *stage = malloc(3 * nx * sizeof(*stage));
+    if (!stage)
+        return false;
+    double *slope = stage + nx, *next = slope + nx;
+    for (size_t i = 0; i < nx; ++i)
+        stage[i] = next[i] = x[i];
+
+    for (int k = 1; k <= 4; ++k) {
+        evaluate(m.a, m.b, m.n, m, stage, u, slope);
+        const double weight = dt / ((k == 1 || k == 4) ? 6.0 : 3.0);
+        const double offset = dt / (k <= 2 ? 2.0 : 1.0);
+        for (size_t i = 0; i < nx; ++i) {
+            next[i] += weight * slope[i];
+            stage[i] = x[i] + offset * slope[i];
+        }
+    }
+    const bool ok = copy_result(next, count, out);
+    free(stage);
+    return ok;
+}
+
+static size_t eliminate(double complex *values, size_t rows, size_t cols,
+                        size_t pivot_cols, double tolerance)
+{
+    size_t rank = 0;
+    for (size_t col = 0; col < pivot_cols && rank < rows; ++col) {
+        size_t pivot = rank;
+        for (size_t i = rank + 1; i < rows; ++i)
+            if (cabs(values[i * cols + col]) > cabs(values[pivot * cols + col]))
+                pivot = i;
+        if (cabs(values[pivot * cols + col]) <= tolerance)
+            continue;
+        for (size_t j = col; j < cols; ++j) {
+            double complex value = values[rank * cols + j];
+            values[rank * cols + j] = values[pivot * cols + j];
+            values[pivot * cols + j] = value;
+        }
+        for (size_t i = rank + 1; i < rows; ++i) {
+            const double complex factor = values[i * cols + col] / values[rank * cols + col];
+            values[i * cols + col] = 0;
+            for (size_t j = col + 1; j < cols; ++j)
+                values[i * cols + j] -= factor * values[rank * cols + j];
+        }
+        ++rank;
+    }
+    return rank;
+}
+
+static bool full_rank(matrix *m, int n, double tolerance)
+{
+    if (!m)
+        return false;
+    const size_t entries = (size_t)m->rows * m->cols;
+    double complex *values = NULL;
+    bool ok = false;
+    if (entries > SIZE_MAX / sizeof(*values))
+        goto done;
+    values = malloc(entries * sizeof(*values));
+    if (!values)
+        goto done;
+    double scale = 0;
+    for (size_t i = 0; i < entries; ++i) {
+        const double value = m->data[i];
+        if (!isfinite(value))
+            goto done;
+        values[i] = value;
+        scale = fmax(scale, fabs(value));
+    }
+    ok = eliminate(values, m->rows, m->cols, m->cols, tolerance * scale) == (size_t)n;
+
+done:
+    free(values);
+    deleteMatrix(m);
+    return ok;
+}
+
+bool Try_Init_SS_Model(SS_Model *model, int n, int p, int q)
+{
+    if (!model)
+        return false;
+    *model = (SS_Model){0};
+    if (n <= 0 || p <= 0 || q <= 0)
+        return false;
+    model->A = newZeros(n, n);
+    if (model->A) model->B = newZeros(n, p);
+    if (model->B) model->C = newZeros(q, n);
+    if (model->C) model->D = newZeros(q, p);
+    if (!model->D) {
+        Delete_SS_Model(model, n, p, q);
+        return false;
+    }
+    model->n = n;
+    model->p = p;
+    model->q = q;
+    return true;
+}
+
+void Init_SS_Model(SS_Model *model, int n, int p, int q)
+{
+    Try_Init_SS_Model(model, n, p, q);
+}
+
+void Delete_SS_Model(SS_Model *model, int n, int p, int q)
+{
+    (void)n;
+    (void)p;
+    (void)q;
+    if (!model)
+        return;
+    deleteMatrix(model->A);
+    deleteMatrix(model->B);
+    deleteMatrix(model->C);
+    deleteMatrix(model->D);
+    *model = (SS_Model){0};
+}
+
+void Init_SS_Model_Simple(SS_Model_Simple *model, int n, int p, int q)
+{
+    if (!model)
+        return;
+    *model = (SS_Model_Simple){0};
+    if (fits(n, n) && fits(n, p) && fits(q, n) && fits(q, p)) {
+        model->n = n;
+        model->p = p;
+        model->q = q;
+    }
+}
+
+bool Is_Valid_SS_Model(const SS_Model *model)
+{
+    return model && has_shape(model->A, model->n, model->n) &&
+           has_shape(model->B, model->n, model->p) &&
+           has_shape(model->C, model->q, model->n) &&
+           has_shape(model->D, model->q, model->p);
+}
+
+bool Is_Valid_SS_Model_Simple(const SS_Model_Simple *model)
+{
+    return model && fits(model->n, model->n) && fits(model->n, model->p) &&
+           fits(model->q, model->n) && fits(model->q, model->p);
+}
+
+bool SS_State_Equation(const SS_Model *model, const float *x, size_t nx,
+                       const float *u, size_t nu, float *out, size_t count)
+{
+    return Is_Valid_SS_Model(model) && apply(view(model), false, x, nx, u, nu, out, count);
+}
+
+bool SS_State_Equation_Simple(const SS_Model_Simple *model, const float *x, size_t nx,
+                              const float *u, size_t nu, float *out, size_t count)
+{
+    return Is_Valid_SS_Model_Simple(model) &&
+           apply(simple_view(model), false, x, nx, u, nu, out, count);
+}
+
+bool SS_Output(const SS_Model *model, const float *x, size_t nx,
+               const float *u, size_t nu, float *out, size_t count)
+{
+    return Is_Valid_SS_Model(model) && apply(view(model), true, x, nx, u, nu, out, count);
+}
+
+bool SS_Output_Simple(const SS_Model_Simple *model, const float *x, size_t nx,
+                      const float *u, size_t nu, float *out, size_t count)
+{
+    return Is_Valid_SS_Model_Simple(model) &&
+           apply(simple_view(model), true, x, nx, u, nu, out, count);
+}
+
+bool SS_Step(const SS_Model *model, SS_Time_Domain domain, float dt,
+             const float *x, size_t nx, const float *u, size_t nu, float *out, size_t count)
+{
+    return Is_Valid_SS_Model(model) && step(view(model), domain, dt, x, nx, u, nu, out, count);
+}
+
+bool SS_Step_Simple(const SS_Model_Simple *model, SS_Time_Domain domain, float dt,
+                    const float *x, size_t nx, const float *u, size_t nu, float *out, size_t count)
+{
+    return Is_Valid_SS_Model_Simple(model) &&
+           step(simple_view(model), domain, dt, x, nx, u, nu, out, count);
+}
+
+matrix *SS_Controllability_Matrix(const SS_Model *model)
+{
+    if (!Is_Valid_SS_Model(model))
+        return NULL;
+
+    const int n = model->n, p = model->p, cols = n * p;
+    matrix *result = newMatrix(n, cols);
+    if (!result)
+        return NULL;
+    matrix *current = model->B;
+    for (int k = 0; k < n; ++k) {
+        for (int i = 0; i < n; ++i)
+            memcpy(result->data + i * cols + k * p, current->data + i * p,
+                   (size_t)p * sizeof(float));
+        matrix *next = k + 1 < n ? product(model->A, current) : NULL;
+        if (k > 0)
+            deleteMatrix(current);
+        if (k + 1 < n && !next) {
+            deleteMatrix(result);
+            return NULL;
+        }
+        current = next;
+    }
+    return result;
+}
+
+matrix *SS_Observability_Matrix(const SS_Model *model)
+{
+    if (!Is_Valid_SS_Model(model))
+        return NULL;
+
+    const int n = model->n, block_size = model->q * n;
+    matrix *result = newMatrix(block_size, n);
+    if (!result)
+        return NULL;
+    matrix *current = model->C;
+    for (int k = 0; k < n; ++k) {
+        memcpy(result->data + k * block_size, current->data, (size_t)block_size * sizeof(float));
+        matrix *next = k + 1 < n ? product(current, model->A) : NULL;
+        if (k > 0)
+            deleteMatrix(current);
+        if (k + 1 < n && !next) {
+            deleteMatrix(result);
+            return NULL;
+        }
+        current = next;
+    }
+    return result;
+}
+
+bool SS_Is_Controllable_With_Tolerance(const SS_Model *model, double tolerance)
+{
+    return Is_Valid_SS_Model(model) && isfinite(tolerance) && tolerance >= 0 &&
+           full_rank(SS_Controllability_Matrix(model), model->n, tolerance);
+}
+
+bool SS_Is_Observable_With_Tolerance(const SS_Model *model, double tolerance)
+{
+    return Is_Valid_SS_Model(model) && isfinite(tolerance) && tolerance >= 0 &&
+           full_rank(SS_Observability_Matrix(model), model->n, tolerance);
+}
+
+bool SS_Is_Controllable(const SS_Model *model)
+{
+    return SS_Is_Controllable_With_Tolerance(model, 1e-7);
+}
+
+bool SS_Is_Observable(const SS_Model *model)
+{
+    return SS_Is_Observable_With_Tolerance(model, 1e-7);
+}
+
+bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *out, size_t count)
+{
+    if (!Is_Valid_SS_Model(model) || !out || !isfinite(point.real) || !isfinite(point.imag))
+        return false;
+
+    const ModelView m = view(model);
+    const size_t cols = m.n + m.p;
+    if (count != m.q * m.p || m.n > SIZE_MAX / sizeof(double complex) / cols ||
+        count > SIZE_MAX / sizeof(Complex))
+        return false;
+
+    double complex *augmented = malloc(m.n * cols * sizeof(*augmented));
+    Complex *result = NULL;
+    bool ok = false;
+    if (!augmented)
+        return false;
+
+    double scale = 0;
+    for (size_t i = 0; i < m.n; ++i) {
+        for (size_t j = 0; j < m.n; ++j) {
+            double complex value = -(double)m.a[i * m.n + j];
+            if (i == j)
+                value += point.real + I * (double)point.imag;
+            const double magnitude = cabs(value);
+            if (!isfinite(magnitude))
+                goto done;
+            augmented[i * cols + j] = value;
+            scale = fmax(scale, magnitude);
+        }
+        for (size_t j = 0; j < m.p; ++j)
+            augmented[i * cols + m.n + j] = m.b[i * m.p + j];
+    }
+    if (eliminate(augmented, m.n, cols, m.n, scale * m.n * DBL_EPSILON) != m.n)
+        goto done;
+    for (size_t i = m.n; i-- > 0;) {
+        for (size_t j = m.n; j < cols; ++j) {
+            double complex rhs = augmented[i * cols + j];
+            for (size_t k = i + 1; k < m.n; ++k)
+                rhs -= augmented[i * cols + k] * augmented[k * cols + j];
+            augmented[i * cols + j] = rhs / augmented[i * cols + i];
+        }
+    }
+
+    result = malloc(count * sizeof(*result));
+    if (!result)
+        goto done;
+    for (size_t i = 0; i < m.q; ++i) {
+        for (size_t j = 0; j < m.p; ++j) {
+            double complex value = m.d[i * m.p + j];
+            for (size_t k = 0; k < m.n; ++k)
+                value += (double)m.c[i * m.n + k] * augmented[k * cols + m.n + j];
+            if (!representable(creal(value)) || !representable(cimag(value)))
+                goto done;
+            result[i * m.p + j] = createComplex((float)creal(value), (float)cimag(value));
+        }
+    }
+    memcpy(out, result, count * sizeof(*out));
+    ok = true;
+
+done:
+    free(result);
+    free(augmented);
+    return ok;
+}
+
+bool SS_Poles(const SS_Model *model, Complex *poles, size_t count)
+{
+    return Is_Valid_SS_Model(model) && Eigenvalues(model->A, poles, count);
+}
+
+bool SS_Poles_Simple(const SS_Model_Simple *model, Complex *poles, size_t count)
+{
+    if (!Is_Valid_SS_Model_Simple(model) || !poles || count != (size_t)model->n)
+        return false;
+    const int n = model->n;
+    float coefficients[N];
+    memcpy(coefficients, model->A, (size_t)n * n * sizeof(*coefficients));
+    const matrix state = {n, n, coefficients};
+    return Eigenvalues(&state, poles, count);
+}

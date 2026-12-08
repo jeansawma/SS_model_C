@@ -12,8 +12,8 @@
 
 
 #include "matrix.h"
-#include <climits>
-#include <cstdint>
+#include <limits.h>
+#include <stdint.h>
 
 /* Creates a ``rows by cols'' matrix with all values 0.
 * Returns NULL if rows <= 0 or cols <= 0 and otherwise a
@@ -21,12 +21,12 @@
 */
 matrix * newMatrix(int rows, int cols) {
 	if (rows <= 0 || cols <= 0 || rows > INT_MAX / cols ||
-		static_cast<size_t>(rows * cols) > SIZE_MAX / sizeof(float))
+		(size_t)(rows * cols) > SIZE_MAX / sizeof(float))
 		return NULL;
 
-	matrix *m = static_cast<matrix *>(malloc(sizeof(matrix)));
+	matrix *m = malloc(sizeof(*m));
 	if (!m) return NULL;
-	m->data = static_cast<float *>(malloc(rows * cols * sizeof(float)));
+	m->data = malloc((size_t)rows * cols * sizeof(*m->data));
 	if (!m->data) {
 		free(m);
 		return NULL;

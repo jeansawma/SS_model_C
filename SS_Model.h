@@ -13,6 +13,7 @@
 
 #include "matrix.h"
 #include "Complex.h"
+#include <stdbool.h>
 #include <stddef.h>
 
 
@@ -79,36 +80,39 @@ void Init_SS_Model_Simple(SS_Model_Simple *SS, int n, int p, int q);
 // on invalid dimensions or allocation failure. Use it with a new/deleted model.
 bool Try_Init_SS_Model(SS_Model *model, int n, int p, int q);
 bool Is_Valid_SS_Model(const SS_Model *model);
-bool Is_Valid_SS_Model(const SS_Model_Simple *model);
+bool Is_Valid_SS_Model_Simple(const SS_Model_Simple *model);
 
 // Buffers must have the exact advertised lengths. Rows are stored contiguously.
 // The destination may alias an input vector. Failure leaves it unchanged.
 bool SS_State_Equation(const SS_Model *model, const float *x, size_t x_count,
                        const float *u, size_t u_count, float *result, size_t count);
-bool SS_State_Equation(const SS_Model_Simple *model, const float *x, size_t x_count,
-                       const float *u, size_t u_count, float *result, size_t count);
+bool SS_State_Equation_Simple(const SS_Model_Simple *model, const float *x, size_t x_count,
+                              const float *u, size_t u_count, float *result, size_t count);
 bool SS_Output(const SS_Model *model, const float *x, size_t x_count,
                const float *u, size_t u_count, float *y, size_t y_count);
-bool SS_Output(const SS_Model_Simple *model, const float *x, size_t x_count,
-               const float *u, size_t u_count, float *y, size_t y_count);
+bool SS_Output_Simple(const SS_Model_Simple *model, const float *x, size_t x_count,
+                      const float *u, size_t u_count, float *y, size_t y_count);
 
-enum class SS_Time_Domain { Continuous, Discrete };
+typedef enum { SS_CONTINUOUS, SS_DISCRETE } SS_Time_Domain;
 
 // Continuous uses one RK4 step with a positive finite dt and constant input.
 // Discrete uses x[k+1] = Ax[k] + Bu[k] and ignores dt.
 bool SS_Step(const SS_Model *model, SS_Time_Domain domain, float dt,
              const float *x, size_t x_count, const float *u, size_t u_count,
              float *next, size_t next_count);
-bool SS_Step(const SS_Model_Simple *model, SS_Time_Domain domain, float dt,
-             const float *x, size_t x_count, const float *u, size_t u_count,
-             float *next, size_t next_count);
+bool SS_Step_Simple(const SS_Model_Simple *model, SS_Time_Domain domain, float dt,
+                    const float *x, size_t x_count, const float *u, size_t u_count,
+                    float *next, size_t next_count);
 
 // Return newly allocated matrices. Release with deleteMatrix. NULL on failure.
 matrix *SS_Controllability_Matrix(const SS_Model *model);
 matrix *SS_Observability_Matrix(const SS_Model *model);
 // Rank checks use a nonnegative tolerance relative to the largest entry.
-bool SS_Is_Controllable(const SS_Model *model, double tolerance = 1e-7);
-bool SS_Is_Observable(const SS_Model *model, double tolerance = 1e-7);
+// The one-argument checks use a relative tolerance of 1e-7.
+bool SS_Is_Controllable(const SS_Model *model);
+bool SS_Is_Observable(const SS_Model *model);
+bool SS_Is_Controllable_With_Tolerance(const SS_Model *model, double tolerance);
+bool SS_Is_Observable_With_Tolerance(const SS_Model *model, double tolerance);
 
 // G(point) = C(point*I - A)^(-1)B + D, row-major q by p.
 // Use point = j*omega for continuous frequency response, or
@@ -122,7 +126,7 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *result,
 // they are z-plane poles. Hidden modes of a nonminimal realization are included.
 // count must equal n. Failure leaves poles unchanged.
 bool SS_Poles(const SS_Model *model, Complex *poles, size_t count);
-bool SS_Poles(const SS_Model_Simple *model, Complex *poles, size_t count);
+bool SS_Poles_Simple(const SS_Model_Simple *model, Complex *poles, size_t count);
 
 #endif /* SS_MODEL_H */
 

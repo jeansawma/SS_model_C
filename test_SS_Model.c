@@ -1,0 +1,358 @@
+#include "SS_Model.h"
+#include "ComplexMatrix.h"
+
+#include <complex.h>
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { MAX_TEST_ORDER = 4 };
+
+static const double jordan_tolerance = 1e-8;
+
+static void check(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", message);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static bool near_with_tolerance(double actual, double expected, double tolerance)
+{
+    return fabs(actual - expected) <= tolerance;
+}
+
+static bool near(double actual, double expected)
+{
+    return near_with_tolerance(actual, expected, 1e-6);
+}
+
+static double complex as_scalar(Complex value)
+{
+    return (double)value.real + (double)value.imag * I;
+}
+
+static double norm_squared(double complex value)
+{
+    return creal(value) * creal(value) + cimag(value) * cimag(value);
+}
+
+static bool same_spectrum(const Complex *actual, const double complex *expected, size_t count)
+{
+    check(count <= MAX_TEST_ORDER, "test spectrum fits match buffer");
+    bool consumed[MAX_TEST_ORDER] = {false};
+    for (size_t i = 0; i < count; ++i) {
+        size_t match = 0;
+        while (match < count &&
+               (consumed[match] || !(cabs(as_scalar(actual[i]) - expected[match]) <= 2e-6)))
+            ++match;
+        if (match == count)
+            return false;
+        consumed[match] = true;
+    }
+    return true;
+}
+
+static void test_eigenpairs(void)
+{
+    // Similar to the direct sum of a rotation/dilation block and [-2].
+    float a[] = {3, -5, 0, 2.5f, -4, -1.5f, 0, -1, 1};
+    const matrix input = {3, 3, a};
+    const double complex expected[] = {1 + I, 1 - I, -2};
+    Complex values[3] = {{0}};
+    complex_matrix vectors = {0};
+    check(Eigenvalues(&input, values, 3) && same_spectrum(values, expected, 3),
+          "eigenvalues include both members of a conjugate pair");
+    check(Eigen_Decomposition(&input, values, 3, &vectors) &&
+          same_spectrum(values, expected, 3), "eigendecomposition spectrum");
+    check(vectors.rows == 3 && vectors.cols == 3 && vectors.data,
+          "eigendecomposition returns one column per eigenvalue");
+    for (int col = 0; col < 3; ++col) {
+        double column_norm = 0;
+        for (int row = 0; row < 3; ++row) {
+            double complex av = 0;
+            for (int k = 0; k < 3; ++k)
+                av += a[3 * row + k] * as_scalar(vectors.data[3 * k + col]);
+            const double complex v = as_scalar(vectors.data[3 * row + col]);
+            column_norm += norm_squared(v);
+            check(cabs(av - as_scalar(values[col]) * v) <= 2e-6,
+                  "each right eigenvector satisfies Av = lambda v");
+        }
+        check(near(column_norm, 1), "right eigenvectors have unit norm");
+    }
+
+    float scalar = -5;
+    const matrix smaller = {1, 1, &scalar};
+    check(Eigen_Decomposition(&smaller, values, 1, &vectors) &&
+          vectors.rows == 1 && vectors.cols == 1 && vectors.data &&
+          equalComplex(values[0], createComplex(-5, 0)) &&
+          near(cabs(as_scalar(vectors.data[0])), 1), "reuse eigenvector output at a new size");
+    Free_Complex_Matrix(&vectors);
+    Free_Complex_Matrix(&vectors);
+    check(vectors.rows == 0 && vectors.cols == 0 && vectors.data == NULL,
+          "repeated complex matrix release clears the output");
+}
+
+static void check_independent_basis(const complex_matrix *basis)
+{
+    // Orthogonalize each column to check whether it adds an independent direction.
+    const int order = basis->rows;
+    double complex orthonormal[MAX_TEST_ORDER][MAX_TEST_ORDER] = {{0}};
+    for (int col = 0; col < order; ++col) {
+        double complex *vector = orthonormal[col];
+        double original_norm_squared = 0;
+        for (int row = 0; row < order; ++row) {
+            vector[row] = as_scalar(basis->data[order * row + col]);
+            original_norm_squared += norm_squared(vector[row]);
+        }
+        for (int prev = 0; prev < col; ++prev) {
+            double complex projection = 0;
+            for (int row = 0; row < order; ++row)
+                projection += conj(orthonormal[prev][row]) * vector[row];
+            for (int row = 0; row < order; ++row)
+                vector[row] -= projection * orthonormal[prev][row];
+        }
+        double residual_squared = 0;
+        for (int row = 0; row < order; ++row)
+            residual_squared += norm_squared(vector[row]);
+        check(residual_squared > 1e-12 * original_norm_squared, "Jordan basis is independent");
+        const double column_norm = sqrt(residual_squared);
+        for (int row = 0; row < order; ++row)
+            vector[row] /= column_norm;
+    }
+}
+
+static void check_jordan(float *a, int order, const double complex *expected, int expected_links,
+                         complex_matrix *jordan, complex_matrix *basis)
+{
+    check(order > 0 && order <= MAX_TEST_ORDER, "test Jordan form fits check buffers");
+    const matrix input = {order, order, a};
+    check(Jordan_Form(&input, jordan, basis, jordan_tolerance), "compute Jordan form and its basis");
+    check(jordan->rows == order && jordan->cols == order && jordan->data &&
+          basis->rows == order && basis->cols == order && basis->data,
+          "Jordan form and basis dimensions");
+    Complex diagonal[MAX_TEST_ORDER];
+    for (int i = 0; i < order; ++i)
+        diagonal[i] = jordan->data[order * i + i];
+    check(same_spectrum(diagonal, expected, (size_t)order), "Jordan diagonal matches eigenvalues");
+    int links = 0;
+    for (int row = 0; row < order; ++row) {
+        for (int col = 0; col < order; ++col) {
+            double complex ap = 0, pj = 0;
+            for (int k = 0; k < order; ++k) {
+                ap += a[order * row + k] * as_scalar(basis->data[order * k + col]);
+                pj += as_scalar(basis->data[order * row + k]) *
+                      as_scalar(jordan->data[order * k + col]);
+            }
+            check(cabs(ap - pj) <= 2e-6, "Jordan basis satisfies AP = PJ");
+            if (row == col)
+                continue;
+            const double complex entry = as_scalar(jordan->data[order * row + col]);
+            if (col == row + 1 && cabs(entry - 1) <= 1e-6) {
+                check(cabs(as_scalar(diagonal[row]) - as_scalar(diagonal[col])) <= 1e-6,
+                      "a Jordan chain connects equal eigenvalues");
+                ++links;
+            } else {
+                check(cabs(entry) <= 1e-6, "entries outside Jordan blocks are zero");
+            }
+        }
+    }
+    check(links == expected_links, "Jordan block sizes match the eigenspace dimensions");
+    check_independent_basis(basis);
+}
+
+static void test_jordan_form(void)
+{
+    complex_matrix jordan = {0}, basis = {0};
+    const double complex repeated[] = {2, 2, -1};
+    float defective[] = {5, -5, -3, 2.25f, -2.5f, -2.25f, 1.5f, -2, 0.5f};
+    check_jordan(defective, 3, repeated, 1, &jordan, &basis);
+    float diagonalizable[] = {4.25f, -4.5f, -2.25f, 2.25f, -2.5f, -2.25f,
+                              0.75f, -1.5f, 1.25f};
+    check_jordan(diagonalizable, 3, repeated, 0, &jordan, &basis);
+    const double complex zeros[] = {0, 0, 0};
+    float nilpotent[] = {0, 2, 1, 0, 0, 3, 0, 0, 0};
+    check_jordan(nilpotent, 3, zeros, 2, &jordan, &basis);
+    const double complex conjugates[] = {1 + I, 1 - I, -2};
+    float complex_pair[] = {3, -5, 0, 2.5f, -4, -1.5f, 0, -1, 1};
+    check_jordan(complex_pair, 3, conjugates, 0, &jordan, &basis);
+    const double complex complex_repeats[] = {1 + I, 1 + I, 1 - I, 1 - I};
+    float complex_defective[] = {1, -1, 1, 0, 1, 1, 0, 1,
+                                 0, 0, 1, -1, 0, 0, 1, 1};
+    check_jordan(complex_defective, 4, complex_repeats, 2, &jordan, &basis);
+    Free_Complex_Matrix(&jordan);
+    Free_Complex_Matrix(&basis);
+}
+
+static void test_invalid_spectral_inputs(void)
+{
+    float a[] = {1, 0};
+    const matrix rectangular = {1, 2, a};
+    const matrix square = {1, 1, a};
+    const Complex sentinel = {17, -5};
+    Complex value = sentinel;
+    complex_matrix vectors = {1, 1, malloc(sizeof(Complex))};
+    complex_matrix basis = {1, 1, malloc(sizeof(Complex))};
+    check(vectors.data && basis.data, "allocate sentinel spectral outputs");
+    vectors.data[0] = basis.data[0] = sentinel;
+    check(!Eigenvalues(&square, &value, 0), "reject the wrong eigenvalue count");
+    check(!Eigen_Decomposition(&rectangular, &value, 1, &vectors),
+          "reject a nonsquare eigendecomposition input");
+    check(!Jordan_Form(&square, &vectors, &basis, -1), "reject negative Jordan tolerance");
+    check(!Jordan_Form(&square, &vectors, &vectors, jordan_tolerance), "reject aliased Jordan outputs");
+    a[0] = INFINITY;
+    check(!Eigenvalues(&square, &value, 1), "reject nonfinite matrix entries");
+    check(!Jordan_Form(&square, &vectors, &basis, jordan_tolerance), "reject nonfinite Jordan input");
+    check(equalComplex(value, sentinel) &&
+          vectors.rows == 1 && vectors.cols == 1 && vectors.data &&
+          equalComplex(vectors.data[0], sentinel) &&
+          basis.rows == 1 && basis.cols == 1 && basis.data &&
+          equalComplex(basis.data[0], sentinel), "failed spectral operations preserve outputs");
+    Free_Complex_Matrix(&vectors);
+    Free_Complex_Matrix(&basis);
+}
+
+static void test_dynamic_model(void)
+{
+    SS_Model model = {0};
+    check(!Try_Init_SS_Model(&model, -1, 1, 1), "reject negative dimensions");
+    check(!Try_Init_SS_Model(&model, INT_MAX, 1, 1),
+          "reject overflowing matrix size");
+    check(!Is_Valid_SS_Model(&model), "failed initialization clears model");
+    check(Try_Init_SS_Model(&model, 2, 1, 1), "initialize dynamic model");
+    check(Is_Valid_SS_Model(&model), "dynamic shape");
+    check(model.D->data[0] == 0, "zero initialization");
+
+    const float a[] = {0, 1, -2, -3};
+    memcpy(model.A->data, a, sizeof(a));
+    setElement(model.B, 1, 0, 1);
+    setElement(model.C, 0, 0, 1);
+    setElement(model.D, 0, 0, 0.25f);
+
+    float x[] = {1, 2};
+    const float u[] = {3};
+    float derivative[2];
+    float y = 0;
+    check(SS_State_Equation(&model, x, 2, u, 1, derivative, 2) &&
+          near(derivative[0], 2) && near(derivative[1], -5), "evaluate Ax + Bu");
+    check(SS_Output(&model, x, 2, u, 1, &y, 1) && near(y, 1.75), "evaluate Cx + Du");
+    check(!SS_Output(&model, x, 1, u, 1, &y, 1) && near(y, 1.75),
+          "reject bad vector sizes without changing output");
+    check(!SS_Step(&model, SS_CONTINUOUS, 0, x, 2, u, 1, derivative, 2),
+          "reject zero continuous time step");
+    check(SS_Step(&model, SS_DISCRETE, 0, x, 2, u, 1, x, 2) &&
+          near(x[0], 2) && near(x[1], -5), "discrete step with aliased destination");
+
+    matrix *ctrb = SS_Controllability_Matrix(&model);
+    check(ctrb && ctrb->rows == 2 && ctrb->cols == 2 &&
+          near(ctrb->data[0], 0) && near(ctrb->data[1], 1) &&
+          near(ctrb->data[2], 1) && near(ctrb->data[3], -3), "controllability blocks");
+    deleteMatrix(ctrb);
+    matrix *obsv = SS_Observability_Matrix(&model);
+    check(obsv && obsv->rows == 2 && obsv->cols == 2 &&
+          near(obsv->data[0], 1) && near(obsv->data[1], 0) &&
+          near(obsv->data[2], 0) && near(obsv->data[3], 1), "observability blocks");
+    deleteMatrix(obsv);
+    check(SS_Is_Controllable(&model) && SS_Is_Observable(&model), "full ranks");
+    check(!SS_Is_Observable_With_Tolerance(&model, -1), "reject invalid rank tolerance");
+
+    Complex response = {0};
+    check(SS_Transfer_Matrix(&model, createComplex(0, 1), &response, 1) &&
+          near(response.real, 0.35) && near(response.imag, -0.3), "complex transfer response");
+    check(!SS_Transfer_Matrix(&model, createComplex(-1, 0), &response, 1) &&
+          near(response.real, 0.35), "reject singular transfer solve without changing output");
+    setElement(model.B, 1, 0, 0);
+    setElement(model.C, 0, 0, 0);
+    check(!SS_Is_Controllable(&model) && !SS_Is_Observable(&model), "rank deficiency");
+
+    Delete_SS_Model(&model, 2, 1, 1);
+    Delete_SS_Model(&model, 2, 1, 1);
+    check(!Is_Valid_SS_Model(&model), "repeated deletion clears model");
+}
+
+static void test_mimo_model(void)
+{
+    SS_Model model = {0};
+    Init_SS_Model(&model, 1, 2, 2);
+    check(Is_Valid_SS_Model(&model), "legacy initializer");
+    model.B->data[0] = 2;
+    model.B->data[1] = 4;
+    model.C->data[0] = 1;
+    model.C->data[1] = 3;
+    model.D->data[1] = 1;
+    Complex response[4];
+    check(SS_Transfer_Matrix(&model, createComplex(2, 0), response, 4) &&
+          near(response[0].real, 1) && near(response[1].real, 3) &&
+          near(response[2].real, 3) && near(response[3].real, 6),
+          "MIMO transfer matrix with direct feedthrough");
+    check(SS_Is_Controllable(&model) && SS_Is_Observable(&model), "rectangular rank checks");
+    Delete_SS_Model(&model, 1, 2, 2);
+}
+
+static void test_simple_model(void)
+{
+    SS_Model_Simple model = {0};
+    Init_SS_Model_Simple(&model, 7, 1, 1);
+    check(!Is_Valid_SS_Model_Simple(&model), "reject fixed-capacity overflow");
+    Init_SS_Model_Simple(&model, 1, 1, 1);
+    check(Is_Valid_SS_Model_Simple(&model), "fixed-capacity initializer");
+    model.A[0] = -1;
+    model.B[0] = 1;
+    model.C[0] = 2;
+    model.D[0] = 0.5f;
+    const float x = 1, u = 3;
+    float result = 0;
+    check(SS_State_Equation_Simple(&model, &x, 1, &u, 1, &result, 1) && near(result, 2),
+          "fixed-capacity state equation");
+    check(SS_Output_Simple(&model, &x, 1, &u, 1, &result, 1) && near(result, 3.5),
+          "fixed-capacity output equation");
+    check(SS_Step_Simple(&model, SS_CONTINUOUS, 0.1f, &x, 1, &u, 1, &result, 1) &&
+          near_with_tolerance(result, 3 - 2 * exp(-0.1), 2e-7), "RK4 compared with analytic solution");
+}
+
+static void test_ss_poles(void)
+{
+    SS_Model model = {0};
+    check(Try_Init_SS_Model(&model, 3, 1, 1), "initialize dynamic pole test");
+    const float a[] = {0, -2, 0, 2, 0, 0, 0, 0, -3};
+    memcpy(model.A->data, a, sizeof(a));
+    const double complex expected[] = {2 * I, -2 * I, -3};
+    Complex poles[3] = {{0}};
+    // B and C are zero, so these modes cancel in the transfer matrix.
+    check(SS_Poles(&model, poles, 3) && same_spectrum(poles, expected, 3),
+          "dynamic poles include all internal modes");
+    Delete_SS_Model(&model, 3, 1, 1);
+
+    SS_Model_Simple simple = {0};
+    Init_SS_Model_Simple(&simple, 2, 1, 1);
+    const float defective[] = {0.5f, 1, 0, 0.5f};
+    memcpy(simple.A, defective, sizeof(defective));
+    const double complex repeated[] = {0.5, 0.5};
+    check(SS_Poles_Simple(&simple, poles, 2) && same_spectrum(poles, repeated, 2),
+          "fixed-capacity pole calculation preserves algebraic multiplicity");
+    const Complex first_pole = poles[0];
+    check(!SS_Poles_Simple(&simple, poles, 1) && !SS_Poles(&model, poles, 3) &&
+          equalComplex(poles[0], first_pole), "invalid pole requests preserve output");
+}
+
+void Test_SS_Model(void)
+{
+    test_dynamic_model();
+    test_mimo_model();
+    test_simple_model();
+    test_ss_poles();
+}
+
+int main(void)
+{
+    test_eigenpairs();
+    test_jordan_form();
+    test_invalid_spectral_inputs();
+    Test_SS_Model();
+    puts("Matrix and state-space tests passed.");
+    return EXIT_SUCCESS;
+}

@@ -3,17 +3,18 @@
 
 #include "matrix.h"
 
-#include <complex>
-#include <vector>
+#include <complex.h>
 
-namespace spectral_detail {
-bool compute_eigenpairs(const matrix *input, std::vector<std::complex<double>> &values,
-                        std::vector<std::complex<double>> *vectors);
+typedef double complex spectral_scalar;
 
-bool export_complex_value(std::complex<double> value, Complex *out);
-bool export_complex_matrix(int rows, int cols,
-                           const std::vector<std::complex<double>> &data,
-                           complex_matrix *out);
-} // namespace spectral_detail
+// Allocate eigenvalues and optional row-major right eigenvectors, with one
+// eigenvector per column. The caller frees both arrays. On failure the output
+// pointers are unchanged.
+bool spectral_compute_eigenpairs(const matrix *input, spectral_scalar **values,
+                                 spectral_scalar **vectors);
+
+bool spectral_export_complex_value(spectral_scalar value, Complex *out);
+bool spectral_export_complex_matrix(int rows, int cols, const spectral_scalar *data,
+                                    complex_matrix *out);
 
 #endif
