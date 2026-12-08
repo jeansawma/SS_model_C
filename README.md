@@ -37,3 +37,20 @@ functions replace its contents on success. Release it with
 
 The fixed-capacity state-space functions use the `_Simple` suffix. Pass
 `SS_CONTINUOUS` or `SS_DISCRETE` to choose the time domain for a step.
+
+## Microcontroller integration
+
+Compile the library sources as C11. Keep `test_SS_Model.c` in the host test
+build. It supplies its own `main` and uses standard I/O.
+
+The full library needs a C implementation with complex arithmetic, a math
+library, and a heap. The fixed-capacity model stores its coefficients in
+arrays, while state evaluation and stepping currently allocate temporary
+buffers. Check memory and timing on the target before using them in a
+control loop.
+
+Eigenvalue, eigenvector, Jordan, and pole routines need LAPACK and BLAS
+built for the target with a compatible ABI. For state-space evaluation and
+stepping without the spectral routines, compile `SS_Model.c`, `matrix.c`,
+and `Complex.c` and link the C math library. This subset omits the LAPACK
+dependency.

@@ -5,7 +5,7 @@ ifeq ($(strip $(LAPACK_LIBS)),)
 LAPACK_LIBS = -llapack -lblas
 endif
 
-SOURCES = Complex.c ComplexMatrix.c matrix.c matrix_spectral.c matrix_jordan.c SS_Model.c test_SS_Model.c
+SOURCES = Complex.c ComplexMatrix.c matrix.c matrix_spectral.c matrix_jordan.c SS_Model.c SS_Poles.c test_SS_Model.c
 HEADERS = Complex.h ComplexMatrix.h matrix.h matrix_spectral_detail.h SS_Model.h
 TEST_BINARY = build/test_SS_Model
 

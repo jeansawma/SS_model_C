@@ -12,17 +12,24 @@
 
 
 #include "matrix.h"
+#include <float.h>
 #include <limits.h>
 #include <stdint.h>
 
-/* Creates a ``rows by cols'' matrix with all values 0.
-* Returns NULL if rows <= 0 or cols <= 0 and otherwise a
-* pointer to the new matrix.
-*/
+static bool valid_dimensions(int rows, int cols)
+{
+	return rows > 0 && cols > 0 && rows <= INT_MAX / cols &&
+	       (size_t)(rows * cols) <= SIZE_MAX / sizeof(float);
+}
+
+static bool has_storage(const matrix *m)
+{
+	return m && m->data && valid_dimensions(m->rows, m->cols);
+}
+
+/* Allocate an uninitialized matrix, or return NULL on failure. */
 matrix * newMatrix(int rows, int cols) {
-	if (rows <= 0 || cols <= 0 || rows > INT_MAX / cols ||
-		(size_t)(rows * cols) > SIZE_MAX / sizeof(float))
-		return NULL;
+	if (!valid_dimensions(rows, cols)) return NULL;
 
 	matrix *m = malloc(sizeof(*m));
 	if (!m) return NULL;
@@ -46,44 +53,21 @@ matrix * newZeros(int rows, int cols)
 }
 matrix * newOnes(int rows, int cols)
 {
-	if (rows <= 0 || cols <= 0) return NULL;
+	matrix *m = newMatrix(rows, cols);
+	if (!m) return NULL;
 
-	// allocate a matrix structure
-	matrix * m = (matrix *)malloc(sizeof(matrix));
-
-	// set dimensions
-	m->rows = rows;
-	m->cols = cols;
-
-	// allocate a float array of length rows * cols
-	m->data = (float *)malloc(rows*cols*sizeof(float));
-
-	for (int i = 0; i < rows*cols; i++)
+	for (int i = 0; i < rows * cols; ++i)
 		m->data[i] = 1.f;
-
 	return m;
 }
+
 matrix * newIdentity(int rows, int cols)
 {
-	if (rows <= 0 || cols <= 0) return NULL;
+	matrix *m = newZeros(rows, cols);
+	if (!m) return NULL;
 
-	// allocate a matrix structure
-	matrix * m = (matrix *)malloc(sizeof(matrix));
-
-	// set dimensions
-	m->rows = rows;
-	m->cols = cols;
-
-	// allocate a float array of length rows * cols
-	m->data = (float *)malloc(rows*cols*sizeof(float));
-
-	for (int i = 0; i < rows; i++)
-		for (int j = 0; j < cols; j++)
-			if(i==j)
-				m->data[i*cols+j] = 1.f;
-			else
-				m->data[i*cols + j] = 0.f;
-
+	for (int i = 0; i < rows && i < cols; ++i)
+		m->data[i * cols + i] = 1.f;
 	return m;
 }
 
@@ -102,13 +86,14 @@ int deleteMatrix(matrix * mtx) {
 }
 
 
-/* Copies a matrix.  Returns NULL if mtx is NULL.
+/* Copies a matrix.  Returns NULL on invalid input or allocation failure.
 */
 matrix * copyMatrix(matrix * mtx) {
-	if (!mtx) return NULL;
+	if (!has_storage(mtx)) return NULL;
 
 	// create a new matrix to hold the copy
 	matrix * cp = newMatrix(mtx->rows, mtx->cols);
+	if (!cp) return NULL;
 
 	// copy mtx's data to cp's data
 	memcpy(cp->data, mtx->data,
@@ -150,26 +135,21 @@ int getElement(matrix * mtx, int row, int col,
 	return 0;
 }
 
-/* Prints the matrix to stdout.  Returns 0 if successful
-* and 1 if mtx is NULL.
-*/
+/* Transmits the text representation of the matrix through the callback. */
 int TransmitMatrix(matrix * mtx, void(*transmit)(char*, unsigned int, unsigned long)) {
-	if (!mtx) return 1;
-	unsigned int len;
-	char m[20];
-	int row, col;
-	for (row = 0; row < mtx->rows; row++) {
-		for (col = 0; col < mtx->cols; col++) {
-			// Print the floating-point element with
-			//  - either a - if negative or a space if positive
-			//  - at least 3 spaces before the .
-			//  - precision to the hundredths place
-			len = sprintf(m,"% 6.2f ", mtx->data[row*mtx->cols + col]);
-			transmit(m, len, 0xFFFF);
+	if (!has_storage(mtx) || !transmit) return 1;
+
+	// Room for a sign, all integer digits, a locale decimal separator,
+	// two fractional digits, the trailing space, and the null terminator.
+	char m[FLT_MAX_10_EXP + MB_LEN_MAX + 8];
+	for (int row = 0; row < mtx->rows; ++row) {
+		for (int col = 0; col < mtx->cols; ++col) {
+			int len = snprintf(m, sizeof(m), "% 6.2f ", mtx->data[row * mtx->cols + col]);
+			if (len < 0 || (size_t)len >= sizeof(m)) return 1;
+			transmit(m, (unsigned int)len, 0xFFFF);
 		}
-		// separate rows by newlines
-		len = sprintf(m, "\r\n");
-		transmit(m, len, 0xFFFF);
+		char newline[] = "\r\n";
+		transmit(newline, 2, 0xFFFF);
 	}
 	return 0;
 }
@@ -183,8 +163,10 @@ void equal_mat(matrix * mtx1, matrix * mtx2)
 }
 
 matrix* transpose(matrix * in)
-{	
+{
+	if (!has_storage(in)) return NULL;
 	matrix * out = newMatrix(in->cols, in->rows);
+	if (!out) return NULL;
 
 	int row, col;
 	for (row = 0; row < in->rows; row++)
@@ -196,61 +178,59 @@ matrix* transpose(matrix * in)
 
 matrix * Mmatrix(matrix * mtx1)
 {
+	if (!has_storage(mtx1)) return NULL;
 	matrix * nm = newMatrix(mtx1->rows, mtx1->cols);
+	if (!nm) return NULL;
 
-		int row, col;
-		for (col = 0; col < mtx1->cols; col++)
-			for (row = 0; row < mtx1->rows; row++)
-				nm->data[row*nm->cols + col] = -mtx1->data[row*mtx1->cols + col];
+	for (int i = 0; i < mtx1->rows * mtx1->cols; ++i)
+		nm->data[i] = -mtx1->data[i];
 	return nm;
 }
 
 
 matrix * sum(matrix * mtx1, matrix * mtx2)
 {
-	matrix * sum = newMatrix(mtx1->rows, mtx1->cols);
-	if (mtx1->cols == mtx2->cols && mtx1->rows == mtx2->rows)
-	{
-		int row, col;
-		for (col = 0; col < mtx1->cols; col++)
-			for (row = 0; row < mtx1->rows; row++)
-				sum->data[row*sum->cols + col] = mtx1->data[row*mtx1->cols + col]
-							+ mtx2->data[row*mtx2->cols + col];
-	}
-	return sum;
+	if (!has_storage(mtx1) || !has_storage(mtx2) ||
+	    mtx1->rows != mtx2->rows || mtx1->cols != mtx2->cols)
+		return NULL;
+
+	matrix *result = newMatrix(mtx1->rows, mtx1->cols);
+	if (!result) return NULL;
+
+	for (int i = 0; i < result->rows * result->cols; ++i)
+		result->data[i] = mtx1->data[i] + mtx2->data[i];
+	return result;
 }
 
 
 matrix * sub(matrix * mtx1, matrix * mtx2)
 {
-	matrix * sub = newMatrix(mtx1->rows, mtx1->cols);
-	if (mtx1->cols == mtx2->cols && mtx1->rows == mtx2->rows)
-	{
-		int row, col;
-		for (col = 0; col < mtx1->cols; col++)
-			for (row = 0; row < mtx1->rows; row++)
-				sub->data[row*sub->cols + col] = mtx1->data[row*mtx1->cols + col]
-				- mtx2->data[row*mtx2->cols + col];
-	}
-	return sub;
+	if (!has_storage(mtx1) || !has_storage(mtx2) ||
+	    mtx1->rows != mtx2->rows || mtx1->cols != mtx2->cols)
+		return NULL;
+
+	matrix *result = newMatrix(mtx1->rows, mtx1->cols);
+	if (!result) return NULL;
+
+	for (int i = 0; i < result->rows * result->cols; ++i)
+		result->data[i] = mtx1->data[i] - mtx2->data[i];
+	return result;
 }
 
 matrix * product(matrix * mtx1, matrix * mtx2)
 {
-	matrix * prod = newMatrix(mtx1->rows, mtx2->cols);
+	if (!has_storage(mtx1) || !has_storage(mtx2) || mtx1->cols != mtx2->rows)
+		return NULL;
+
+	matrix *prod = newMatrix(mtx1->rows, mtx2->cols);
 	if (!prod) return NULL;
-	if (mtx1->cols == mtx2->rows)
-	{
-		int row, col, k;
-		for (col = 0; col < mtx2->cols; col++)
-		{
-			for (row = 0; row < mtx1->rows; row++)
-			{
-				float val = 0.0f;
-				for (k = 0; k < mtx1->cols; k++)
-					val += mtx1->data[row*mtx1->cols + k] * mtx2->data[k*mtx2->cols + col];
-				prod->data[row*prod->cols + col] = val;
-			}
+
+	for (int col = 0; col < mtx2->cols; ++col) {
+		for (int row = 0; row < mtx1->rows; ++row) {
+			float val = 0.0f;
+			for (int k = 0; k < mtx1->cols; ++k)
+				val += mtx1->data[row * mtx1->cols + k] * mtx2->data[k * mtx2->cols + col];
+			prod->data[row * prod->cols + col] = val;
 		}
 	}
 	return prod;
@@ -260,7 +240,9 @@ matrix * product(matrix * mtx1, matrix * mtx2)
 // Compute the product of two matrices
 matrix * product_cst(matrix * mtx1, float a)
 {
+	if (!has_storage(mtx1)) return NULL;
 	matrix * mult = newMatrix(mtx1->rows, mtx1->cols);
+	if (!mult) return NULL;
 	for (int i = 0; i < mtx1->rows; i++)
 	{
 		for (int j = 0; j < mtx1->cols; j++)
@@ -273,14 +255,14 @@ matrix * product_cst(matrix * mtx1, float a)
 
 matrix * Inv_Mat(matrix * mtx1, int * state)
 {
-	matrix * a;
-	matrix * out;
+	if (!state) return NULL;
+	*state = 1;
+	if (!has_storage(mtx1) || mtx1->rows != mtx1->cols || mtx1->cols > INT_MAX / 2)
+		return NULL;
 
-	*state = 0;
-	int nbl = mtx1->rows;
-
-	a = newMatrix(mtx1->rows, 2 * mtx1->cols);
-	out = newMatrix(mtx1->rows, mtx1->cols);
+	const int nbl = mtx1->rows;
+	matrix *a = newMatrix(nbl, 2 * nbl);
+	if (!a) return NULL;
 
 	for (int i = 0; i < nbl; i++)
 		for (int j = 0; j < nbl; j++)
@@ -306,18 +288,14 @@ matrix * Inv_Mat(matrix * mtx1, int * state)
 		cnt = i;
 		if (a->data[2 * cnt * nbl + i] == 0)
 		{
-			while (a->data[2 * cnt * nbl + i] == 0.f && cnt < out->rows)
+			while (cnt < nbl && a->data[2 * cnt * nbl + i] == 0.f)
 				cnt++;
-			if (cnt == out->rows)
-			{
-				*state = 1; 
+			if (cnt == nbl) {
+				deleteMatrix(a);
 				return NULL;
 			}
-			else
-			{
-				for (int o = 0; o < a->cols; o++)
-					a->data[2 * i * nbl + o] += a->data[2 * cnt * nbl + o];
-			}
+			for (int o = 0; o < a->cols; o++)
+				a->data[2 * i * nbl + o] += a->data[2 * cnt * nbl + o];
 		}
 		for (int j = 0; j < nbl; j++)
 		{
@@ -343,6 +321,12 @@ matrix * Inv_Mat(matrix * mtx1, int * state)
 		}
 	}
 
+	matrix *out = newMatrix(nbl, nbl);
+	if (!out) {
+		deleteMatrix(a);
+		return NULL;
+	}
+
 	for (int i = 0; i < nbl; i++)
 	{
 		for (int j = nbl; j < 2 * nbl; j++)
@@ -351,6 +335,7 @@ matrix * Inv_Mat(matrix * mtx1, int * state)
 		}
 	}
 	deleteMatrix(a);
+	*state = 0;
 	return out;
 }
 

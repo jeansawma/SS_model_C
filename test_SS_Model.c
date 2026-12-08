@@ -2,6 +2,7 @@
 #include "ComplexMatrix.h"
 
 #include <complex.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdbool.h>
@@ -29,6 +30,45 @@ static bool near_with_tolerance(double actual, double expected, double tolerance
 static bool near(double actual, double expected)
 {
     return near_with_tolerance(actual, expected, 1e-6);
+}
+
+static char transmitted[FLT_MAX_10_EXP + 24];
+static size_t transmitted_size;
+
+static void capture_transmit(char *bytes, unsigned int length, unsigned long timeout)
+{
+    (void)timeout;
+    check(length < sizeof(transmitted) - transmitted_size, "matrix transmit buffer bounds");
+    memcpy(transmitted + transmitted_size, bytes, length);
+    transmitted_size += length;
+    transmitted[transmitted_size] = '\0';
+}
+
+static void test_matrix_edge_cases(void)
+{
+    check(!newOnes(INT_MAX, 2) && !newIdentity(INT_MAX, 2),
+          "matrix constructors reject overflowing dimensions");
+
+    float data[] = {FLT_MAX};
+    matrix scalar = {1, 1, data};
+    char expected[sizeof(transmitted)];
+    snprintf(expected, sizeof(expected), "% 6.2f \r\n", (double)FLT_MAX);
+    check(TransmitMatrix(&scalar, capture_transmit) == 0 &&
+          strcmp(transmitted, expected) == 0, "transmit the largest finite float");
+    check(TransmitMatrix(&scalar, NULL) != 0, "reject a missing transmit callback");
+
+    float singular_data[] = {1, 2, 2, 4};
+    matrix singular = {2, 2, singular_data};
+    int state = 0;
+    check(!Inv_Mat(&singular, &state) && state != 0,
+          "singular inverse returns an error");
+    float invertible_data[] = {0, 2, 1, 0};
+    matrix invertible = {2, 2, invertible_data};
+    matrix *inverse = Inv_Mat(&invertible, &state);
+    check(inverse && state == 0 && near(inverse->data[0], 0) &&
+          near(inverse->data[1], 1) && near(inverse->data[2], 0.5) &&
+          near(inverse->data[3], 0), "inverse handles a zero diagonal pivot");
+    deleteMatrix(inverse);
 }
 
 static double complex as_scalar(Complex value)
@@ -339,7 +379,7 @@ static void test_ss_poles(void)
           equalComplex(poles[0], first_pole), "invalid pole requests preserve output");
 }
 
-void Test_SS_Model(void)
+static void Test_SS_Model(void)
 {
     test_dynamic_model();
     test_mimo_model();
@@ -349,6 +389,7 @@ void Test_SS_Model(void)
 
 int main(void)
 {
+    test_matrix_edge_cases();
     test_eigenpairs();
     test_jordan_form();
     test_invalid_spectral_inputs();
