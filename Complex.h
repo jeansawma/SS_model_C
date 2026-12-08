@@ -12,6 +12,10 @@
 #ifndef COMPLEX_H
 #define COMPLEX_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // A single-precision complex scalar with real and imaginary components.
 typedef struct {
     float real;
@@ -130,5 +134,9 @@ ComplexDouble complex_double_conjugate(ComplexDouble value);
 
 // Return the Euclidean magnitude.
 double complex_double_magnitude(ComplexDouble value);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // COMPLEX_H

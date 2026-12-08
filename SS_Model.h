@@ -17,6 +17,10 @@
 #include <stddef.h>
 
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // X is the state vector
 // Y is the output vector
 // U is the input vector
@@ -151,6 +155,10 @@ bool SS_Poles(const SS_Model *model, Complex *poles, size_t count);
 bool SS_Poles_Simple(const SS_Model_Simple *model, Complex *poles, size_t count);
 
 #endif /* SS_MODEL_ENABLE_POLES */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SS_MODEL_H */
 

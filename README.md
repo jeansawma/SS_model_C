@@ -1,25 +1,25 @@
 # SS_model_C
 
-C99 matrix and state-space functions for real, continuous- or discrete-time
-linear systems. Spectral routines use an LP64 LAPACK library with the GNU
-Fortran calling convention.
+Matrix and state-space functions for real, continuous- or discrete-time
+linear systems. The same sources compile in C99 and C++11. Spectral routines
+use an LP64 LAPACK library with the GNU Fortran calling convention.
 
 ## Build and test
 
-From the repository directory, run
+Run the target for your compiler mode from the repository directory.
 
-```sh
-make test
-```
+| Compiler mode | Full test suite | Core suite without LAPACK or BLAS |
+| --- | --- | --- |
+| C99 | `make test` | `make test-core` |
+| C++11 | `make test-cpp` | `make test-core-cpp` |
 
-The runner prints results for matrix utilities, spectral routines,
-state-space models, and poles. It reports the failed check and exits with
-a nonzero status on failure. Run `make test-core` to test the matrix and
-state-space routines that build without LAPACK or BLAS.
+The runner prints results for each test group. It reports the failed check
+and exits with a nonzero status on failure.
 
-The source files use the `.cpp` extension. The Makefile uses
-`cc -x c -std=c99`. For an IDE or a custom build, select C99 as the
-language for these sources. GCC and Clang use `-x c -std=c99` for this.
+The source files use the `.cpp` extension. For C99, the Makefile uses
+`cc -x c -std=c99`. For C++11, it uses `c++ -std=c++11`. The public
+headers provide C linkage in C++ mode so a C++ application can call a
+library compiled as C.
 
 The full test build requires LAPACK and BLAS. On Debian or Ubuntu, install
 `liblapack-dev`. To select a library, override `LAPACK_LIBS`, for example
@@ -60,9 +60,10 @@ The fixed-capacity state-space functions use the `_Simple` suffix. Pass
 
 ## Microcontroller integration
 
-Select C99 mode for the library sources, for example with `-x c -std=c99`
-in GCC or Clang. Keep `test_SS_Model.cpp` in the host test build. It supplies
-its own `main` and uses standard I/O.
+Select C99 or C++11 mode for the library sources. To compile the `.cpp`
+files in C99 mode with GCC or Clang, use `-x c -std=c99`. Keep
+`test_SS_Model.cpp` in the host test build. It supplies its own `main`
+and uses standard I/O.
 
 Complex numbers use ordinary structs with real and imaginary fields. The
 full library needs a C math library and a heap. The runtime function

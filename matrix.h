@@ -17,6 +17,10 @@
 
 #include "ComplexMatrix.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Elements are stored contiguously in row-major order.
 typedef struct {
 	int rows;
@@ -113,6 +117,10 @@ bool Eigen_Decomposition(const matrix *input, Complex *values, size_t count,
 // matrices unchanged, including if the decomposition cannot be verified.
 bool Jordan_Form(const matrix *input, complex_matrix *jordan, complex_matrix *basis,
                  double tolerance);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MATRIX_H */
 

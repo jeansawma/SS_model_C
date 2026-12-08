@@ -1,7 +1,7 @@
 /*
- * Run the full regression suite from the repository root with `make test`.
- * Run the core matrix and state-space checks with `make test-core`.
- * The Makefile compiles this .cpp file in C99 mode. The runner prints each
+ * Run the full regression suite with `make test` (C99) or `make test-cpp` (C++11).
+ * Run the core checks with `make test-core` or `make test-core-cpp`.
+ * Run these commands from the repository root. The runner prints each
  * test group and exits with a failure status at the first failed check.
  */
 
@@ -16,7 +16,11 @@
 #include <stdbool.h>
 #include <stdio.h>
 
+#ifdef __cplusplus
+extern "C" void exit(int status) noexcept;
+#else
 void exit(int status);
+#endif
 
 // Report a failed assertion and stop the test run.
 static void check(bool condition, const char *message)
@@ -157,8 +161,8 @@ static void test_eigenpairs(void)
     float a[] = {3, -5, 0, 2.5f, -4, -1.5f, 0, -1, 1};
     const matrix input = {3, 3, a};
     const ComplexDouble expected[] = {{1, 1}, {1, -1}, {-2, 0}};
-    Complex values[3] = {{0}};
-    complex_matrix vectors = {0};
+    Complex values[3] = {{0, 0}};
+    complex_matrix vectors = {0, 0, NULL};
     check(Eigenvalues(&input, values, 3) && same_spectrum(values, expected, 3),
           "eigenvalues include both members of a conjugate pair");
     check(Eigen_Decomposition(&input, values, 3, &vectors) &&
@@ -168,7 +172,7 @@ static void test_eigenpairs(void)
     for (int col = 0; col < 3; ++col) {
         double column_norm = 0;
         for (int row = 0; row < 3; ++row) {
-            ComplexDouble av = {0};
+            ComplexDouble av = {0, 0};
             for (int k = 0; k < 3; ++k) {
                 const ComplexDouble entry = as_scalar(vectors.data[3 * k + col]);
                 av.real += a[3 * row + k] * entry.real;
@@ -207,7 +211,7 @@ static void check_independent_basis(const complex_matrix *basis)
             original_norm_squared += norm_squared(vector[row]);
         }
         for (int prev = 0; prev < col; ++prev) {
-            ComplexDouble projection = {0};
+            ComplexDouble projection = {0, 0};
             for (int row = 0; row < order; ++row) {
                 const ComplexDouble q = orthonormal[prev][row];
                 ComplexDouble conjugate;
@@ -254,7 +258,7 @@ static void check_jordan(float *a, int order, const ComplexDouble *expected, int
     int links = 0;
     for (int row = 0; row < order; ++row) {
         for (int col = 0; col < order; ++col) {
-            ComplexDouble ap = {0}, pj = {0};
+            ComplexDouble ap = {0, 0}, pj = {0, 0};
             for (int k = 0; k < order; ++k) {
                 const ComplexDouble entry = as_scalar(basis->data[order * k + col]);
                 const ComplexDouble term = reference_product(as_scalar(basis->data[order * row + k]),
@@ -285,14 +289,15 @@ static void check_jordan(float *a, int order, const ComplexDouble *expected, int
 // Exercise real and complex Jordan forms, including repeated and defective eigenvalues.
 static void test_jordan_form(void)
 {
-    complex_matrix jordan = {0}, basis = {0};
+    complex_matrix jordan = {0, 0, NULL};
+    complex_matrix basis = {0, 0, NULL};
     const ComplexDouble repeated[] = {{2, 0}, {2, 0}, {-1, 0}};
     float defective[] = {5, -5, -3, 2.25f, -2.5f, -2.25f, 1.5f, -2, 0.5f};
     check_jordan(defective, 3, repeated, 1, &jordan, &basis);
     float diagonalizable[] = {4.25f, -4.5f, -2.25f, 2.25f, -2.5f, -2.25f,
                               0.75f, -1.5f, 1.25f};
     check_jordan(diagonalizable, 3, repeated, 0, &jordan, &basis);
-    const ComplexDouble zeros[3] = {{0}};
+    const ComplexDouble zeros[3] = {{0, 0}};
     float nilpotent[] = {0, 2, 1, 0, 0, 3, 0, 0, 0};
     check_jordan(nilpotent, 3, zeros, 2, &jordan, &basis);
     const ComplexDouble conjugates[] = {{1, 1}, {1, -1}, {-2, 0}};
@@ -314,14 +319,14 @@ static void test_invalid_spectral_inputs(void)
     const matrix square = {1, 1, a};
     const Complex sentinel = {17, -5};
     Complex value = sentinel;
-    complex_matrix vectors = {0};
-    complex_matrix basis = {0};
+    complex_matrix vectors = {0, 0, NULL};
+    complex_matrix basis = {0, 0, NULL};
     vectors.rows = 1;
     vectors.cols = 1;
-    vectors.data = malloc(sizeof(*vectors.data));
+    vectors.data = (Complex *)malloc(sizeof(*vectors.data));
     basis.rows = 1;
     basis.cols = 1;
-    basis.data = malloc(sizeof(*basis.data));
+    basis.data = (Complex *)malloc(sizeof(*basis.data));
     check(vectors.data && basis.data, "allocate sentinel spectral outputs");
     vectors.data[0] = basis.data[0] = sentinel;
     check(!Eigenvalues(&square, &value, 0), "reject the wrong eigenvalue count");
@@ -353,7 +358,7 @@ static void test_spectral_functions(void)
 // Test dynamic-model initialization, evaluation, stepping, ranks, and transfer response.
 static void test_dynamic_model(void)
 {
-    SS_Model model = {0};
+    SS_Model model = {NULL, NULL, NULL, NULL, 0, 0, 0};
     check(!Try_Init_SS_Model(&model, -1, 1, 1), "reject negative dimensions");
     check(!Try_Init_SS_Model(&model, SS_INT_MAX, 1, 1),
           "reject overflowing matrix size");
@@ -395,7 +400,7 @@ static void test_dynamic_model(void)
     check(SS_Is_Controllable(&model) && SS_Is_Observable(&model), "full ranks");
     check(!SS_Is_Observable_With_Tolerance(&model, -1), "reject invalid rank tolerance");
 
-    Complex response = {0};
+    Complex response = {0, 0};
     check(SS_Transfer_Matrix(&model, createComplex(0, 1), &response, 1) &&
           near(response.real, 0.35) && near(response.imag, -0.3), "complex transfer response");
     check(!SS_Transfer_Matrix(&model, createComplex(-1, 0), &response, 1) &&
@@ -412,7 +417,7 @@ static void test_dynamic_model(void)
 // Test transfer response and rank checks with multiple inputs and outputs.
 static void test_mimo_model(void)
 {
-    SS_Model model = {0};
+    SS_Model model = {NULL, NULL, NULL, NULL, 0, 0, 0};
     Init_SS_Model(&model, 1, 2, 2);
     check(Is_Valid_SS_Model(&model), "legacy initializer");
     model.B->data[0] = 2;
@@ -432,7 +437,7 @@ static void test_mimo_model(void)
 // Check fixed-capacity limits and compare a continuous step with the analytic result.
 static void test_simple_model(void)
 {
-    SS_Model_Simple model = {0};
+    SS_Model_Simple model = {{0}, {0}, {0}, {0}, 0, 0, 0};
     Init_SS_Model_Simple(&model, 7, 1, 1);
     check(!Is_Valid_SS_Model_Simple(&model), "reject fixed-capacity overflow");
     Init_SS_Model_Simple(&model, 1, 1, 1);
@@ -455,12 +460,12 @@ static void test_simple_model(void)
 // Test complex and repeated poles, including hidden modes and invalid requests.
 static void test_ss_poles(void)
 {
-    SS_Model model = {0};
+    SS_Model model = {NULL, NULL, NULL, NULL, 0, 0, 0};
     check(Try_Init_SS_Model(&model, 3, 1, 1), "initialize dynamic pole test");
     const float a[] = {0, -2, 0, 2, 0, 0, 0, 0, -3};
     memcpy(model.A->data, a, sizeof(a));
     const ComplexDouble expected[] = {{0, 2}, {0, -2}, {-3, 0}};
-    Complex poles[3] = {{0}};
+    Complex poles[3] = {{0, 0}};
     // B and C are zero, so these modes cancel in the transfer matrix.
     check(SS_Poles(&model, poles, 3) && same_spectrum(poles, expected, 3),
           "dynamic poles include all internal modes");
@@ -469,7 +474,7 @@ static void test_ss_poles(void)
     check(!SS_Poles(&model, NULL, 3), "dynamic poles reject a missing output buffer");
     Delete_SS_Model(&model, 3, 1, 1);
 
-    SS_Model_Simple simple = {0};
+    SS_Model_Simple simple = {{0}, {0}, {0}, {0}, 0, 0, 0};
     Init_SS_Model_Simple(&simple, 2, 1, 1);
     const float defective[] = {0.5f, 1, 0, 0.5f};
     memcpy(simple.A, defective, sizeof(defective));

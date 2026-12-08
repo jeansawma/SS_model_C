@@ -90,7 +90,7 @@ static bool apply(ModelView m, bool output, const float *x, size_t nx,
         nx > SS_SIZE_MAX / sizeof(double) || count > SS_SIZE_MAX / sizeof(double) - nx)
         return false;
 
-    double *state = malloc((nx + count) * sizeof(*state));
+    double *state = (double *)malloc((nx + count) * sizeof(*state));
     if (!state)
         return false;
     double *values = state + nx;
@@ -112,7 +112,7 @@ static bool step(ModelView m, SS_Time_Domain domain, float dt,
         nx != m.n || nu != m.p || count != m.n || nx > SS_SIZE_MAX / sizeof(double) / 3)
         return false;
 
-    double *stage = malloc(3 * nx * sizeof(*stage));
+    double *stage = (double *)malloc(3 * nx * sizeof(*stage));
     if (!stage)
         return false;
     double *slope = stage + nx, *next = slope + nx;
@@ -172,13 +172,13 @@ static bool full_rank(matrix *m, int n, double tolerance)
         return false;
     const size_t entries = (size_t)m->rows * m->cols;
     ComplexDouble *values = NULL;
+    double scale = 0;
     bool ok = false;
     if (entries > SS_SIZE_MAX / sizeof(*values))
         goto done;
-    values = malloc(entries * sizeof(*values));
+    values = (ComplexDouble *)malloc(entries * sizeof(*values));
     if (!values)
         goto done;
-    double scale = 0;
     for (size_t i = 0; i < entries; ++i) {
         const double value = m->data[i];
         if (!isfinite(value))
@@ -199,7 +199,7 @@ bool Try_Init_SS_Model(SS_Model *model, int n, int p, int q)
 {
     if (!model)
         return false;
-    const SS_Model empty = {0};
+    const SS_Model empty = {NULL, NULL, NULL, NULL, 0, 0, 0};
     *model = empty;
     if (n <= 0 || p <= 0 || q <= 0)
         return false;
@@ -235,7 +235,7 @@ void Delete_SS_Model(SS_Model *model, int n, int p, int q)
     deleteMatrix(model->B);
     deleteMatrix(model->C);
     deleteMatrix(model->D);
-    const SS_Model empty = {0};
+    const SS_Model empty = {NULL, NULL, NULL, NULL, 0, 0, 0};
     *model = empty;
 }
 
@@ -244,7 +244,7 @@ void Init_SS_Model_Simple(SS_Model_Simple *model, int n, int p, int q)
 {
     if (!model)
         return;
-    const SS_Model_Simple empty = {0};
+    const SS_Model_Simple empty = {{0}, {0}, {0}, {0}, 0, 0, 0};
     *model = empty;
     if (fits(n, n) && fits(n, p) && fits(q, n) && fits(q, p)) {
         model->n = n;
@@ -404,7 +404,7 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *out, size
         count > SS_SIZE_MAX / sizeof(Complex))
         return false;
 
-    ComplexDouble *augmented = malloc(m.n * cols * sizeof(*augmented));
+    ComplexDouble *augmented = (ComplexDouble *)malloc(m.n * cols * sizeof(*augmented));
     Complex *result = NULL;
     bool ok = false;
     if (!augmented)
@@ -441,7 +441,7 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *out, size
         }
     }
 
-    result = malloc(count * sizeof(*result));
+    result = (Complex *)malloc(count * sizeof(*result));
     if (!result)
         goto done;
     for (size_t i = 0; i < m.q; ++i) {

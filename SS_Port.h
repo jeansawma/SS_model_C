@@ -7,12 +7,24 @@
 #define SS_INT_MAX ((int)(~0U >> 1))
 #define SS_SIZE_MAX ((size_t)-1)
 
-// C runtime interfaces used by the library. Keep platform declarations
-// together so the matrix and state-space files need only the size_t type.
-void *malloc(size_t size);
-void *calloc(size_t count, size_t size);
-void free(void *ptr);
-void *memcpy(void *destination, const void *source, size_t size);
-void *memmove(void *destination, const void *source, size_t size);
+#ifdef __cplusplus
+extern "C" {
+#define SS_PORT_NOEXCEPT noexcept
+#else
+#define SS_PORT_NOEXCEPT
+#endif
+
+// C runtime interfaces used by the library. Match the C++ standard-library
+// declarations when a system header also provides them.
+void *malloc(size_t size) SS_PORT_NOEXCEPT;
+void *calloc(size_t count, size_t size) SS_PORT_NOEXCEPT;
+void free(void *ptr) SS_PORT_NOEXCEPT;
+void *memcpy(void *destination, const void *source, size_t size) SS_PORT_NOEXCEPT;
+void *memmove(void *destination, const void *source, size_t size) SS_PORT_NOEXCEPT;
+
+#ifdef __cplusplus
+}
+#endif
+#undef SS_PORT_NOEXCEPT
 
 #endif /* SS_PORT_H */

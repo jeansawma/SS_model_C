@@ -34,9 +34,9 @@ static bool has_storage(const matrix *m)
 matrix * newMatrix(int rows, int cols) {
 	if (!valid_dimensions(rows, cols)) return NULL;
 
-	matrix *m = malloc(sizeof(*m));
+	matrix *m = (matrix *)malloc(sizeof(*m));
 	if (!m) return NULL;
-	m->data = malloc((size_t)rows * cols * sizeof(*m->data));
+	m->data = (float *)malloc((size_t)rows * cols * sizeof(*m->data));
 	if (!m->data) {
 		free(m);
 		return NULL;
