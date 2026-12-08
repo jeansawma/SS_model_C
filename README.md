@@ -6,9 +6,10 @@ Fortran calling convention.
 
 ## Build and test
 
-Run `make test` with a C11 compiler, Make, and LAPACK installed. On Debian or
-Ubuntu, the development package is `liblapack-dev`. To select a library,
-override `LAPACK_LIBS`, for example `make test LAPACK_LIBS="-llapack -lblas"`.
+The source and test files use the `.cpp` extension. The Makefile compiles
+them as C11 with `-x c`. Run `make test` with a C11 compiler, Make, and
+LAPACK installed. On Debian or Ubuntu, the development package is
+`liblapack-dev`. To select a library, override `LAPACK_LIBS`, for example `make test LAPACK_LIBS="-llapack -lblas"`.
 
 ## Spectral functions
 
@@ -40,8 +41,9 @@ The fixed-capacity state-space functions use the `_Simple` suffix. Pass
 
 ## Microcontroller integration
 
-Compile the library sources as C11. Keep `test_SS_Model.c` in the host test
-build. It supplies its own `main` and uses standard I/O.
+Select C11 mode for the library sources, for example with `-x c -std=c11`
+in GCC or Clang. Keep `test_SS_Model.cpp` in the host test build. It supplies
+its own `main` and uses standard I/O.
 
 The full library needs a C implementation with complex arithmetic, a math
 library, and a heap. The fixed-capacity model stores its coefficients in
@@ -51,6 +53,6 @@ control loop.
 
 Eigenvalue, eigenvector, Jordan, and pole routines need LAPACK and BLAS
 built for the target with a compatible ABI. For state-space evaluation and
-stepping without the spectral routines, compile `SS_Model.c`, `matrix.c`,
-and `Complex.c` and link the C math library. This subset omits the LAPACK
+stepping without the spectral routines, compile `SS_Model.cpp`, `matrix.cpp`,
+and `Complex.cpp` and link the C math library. This subset omits the LAPACK
 dependency.

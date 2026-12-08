@@ -1,6 +1,6 @@
 /**
 ******************************************************************************
-* @file    SS_Model.c
+* @file    SS_Model.cpp
 * @author  Jean Sawma
 * @version V1.0
 * @date    09-21-2019
