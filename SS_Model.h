@@ -117,6 +117,13 @@ bool SS_Is_Observable(const SS_Model *model, double tolerance = 1e-7);
 bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *result,
                         size_t count);
 
+// Return the n eigenvalues of A, including multiplicities, in an unspecified
+// order. In continuous time these are s-plane poles, and in discrete time
+// they are z-plane poles. Hidden modes of a nonminimal realization are included.
+// count must equal n. Failure leaves poles unchanged.
+bool SS_Poles(const SS_Model *model, Complex *poles, size_t count);
+bool SS_Poles(const SS_Model_Simple *model, Complex *poles, size_t count);
+
 #endif /* SS_MODEL_H */
 
 

@@ -367,3 +367,19 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *out, size
     std::copy(result.begin(), result.end(), out);
     return true;
 }
+
+bool SS_Poles(const SS_Model *model, Complex *poles, size_t count)
+{
+    return Is_Valid_SS_Model(model) && Eigenvalues(model->A, poles, count);
+}
+
+bool SS_Poles(const SS_Model_Simple *model, Complex *poles, size_t count)
+{
+    if (!Is_Valid_SS_Model(model) || !poles || count != static_cast<size_t>(model->n))
+        return false;
+    const int n = model->n;
+    float coefficients[N];
+    std::copy_n(model->A, n * n, coefficients);
+    const matrix state{n, n, coefficients};
+    return Eigenvalues(&state, poles, count);
+}
