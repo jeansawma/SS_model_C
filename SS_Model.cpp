@@ -314,6 +314,161 @@ bool SS_Step_Simple(const SS_Model_Simple *model, SS_Time_Domain domain, float d
            step(simple_view(model), domain, dt, x, nx, u, nu, out, count);
 }
 
+// Choose the scaling power without forming norm * period, which can overflow.
+static int zoh_squarings(double norm, double period)
+{
+    if (norm == 0)
+        return 0;
+    int norm_exponent, period_exponent;
+    const double norm_mantissa = frexp(norm, &norm_exponent);
+    const double period_mantissa = frexp(period, &period_exponent);
+    const int power = norm_exponent + period_exponent +
+                      (norm_mantissa * period_mantissa > 0.5);
+    return power > 0 ? power : 0;
+}
+
+// Multiply the stored upper blocks of two augmented matrices, with the
+// lower rows of the right-hand matrix treated as zero.
+static bool zoh_product(const double *left, const double *right, size_t rows,
+                        size_t cols, double factor, double *result)
+{
+    for (size_t i = 0; i < rows; ++i) {
+        for (size_t j = 0; j < cols; ++j) {
+            double value = 0;
+            for (size_t k = 0; k < rows; ++k)
+                value += left[i * cols + k] * right[k * cols + j];
+            if (!isfinite(value))
+                return false;
+            result[i * cols + j] = value * factor;
+        }
+    }
+    return true;
+}
+
+// Evaluate exp([A B; 0 0] * period), storing only its upper block [Ad Bd].
+static double *zoh_exponential(ModelView model, double period, size_t cols,
+                               double *workspace)
+{
+    const size_t entries = model.n * cols;
+    double *generator = workspace;
+    double *term = generator + entries;
+    double *exponential = term + entries;
+    double *next = exponential + entries;
+    double norm = 0;
+    for (size_t i = 0; i < model.n; ++i) {
+        double row_norm = 0;
+        for (size_t j = 0; j < model.n; ++j)
+            row_norm += fabs(model.a[i * model.n + j]);
+        if (!isfinite(row_norm))
+            return NULL;
+        norm = fmax(norm, row_norm);
+    }
+
+    const int squarings = zoh_squarings(norm, period);
+    const double scaled_period = ldexp(period, -squarings);
+    if (scaled_period == 0)
+        return NULL;
+
+    for (size_t i = 0; i < model.n; ++i) {
+        for (size_t j = 0; j < model.n; ++j)
+            generator[i * cols + j] = scaled_period * model.a[i * model.n + j];
+        for (size_t j = 0; j < model.p; ++j) {
+            const double value = scaled_period * model.b[i * model.p + j];
+            if (!isfinite(value))
+                return NULL;
+            generator[i * cols + model.n + j] = value;
+        }
+    }
+    memcpy(term, generator, entries * sizeof(*term));
+    memcpy(exponential, generator, entries * sizeof(*exponential));
+    for (size_t i = 0; i < model.n; ++i)
+        exponential[i * cols + i] += 1;
+
+    // The scaled state block has norm at most 1/2. Both Taylor tails are
+    // bounded by its powers, with the input-block tail linear in scaled B.
+    for (int order = 2; order <= 18; ++order) {
+        if (!zoh_product(term, generator, model.n, cols, 1.0 / order, next))
+            return NULL;
+        for (size_t i = 0; i < entries; ++i) {
+            exponential[i] += next[i];
+            if (!isfinite(exponential[i]))
+                return NULL;
+        }
+        double *previous = term;
+        term = next;
+        next = previous;
+    }
+
+    // Squaring [Ad Bd; 0 I] produces [Ad*Ad Ad*Bd+Bd; 0 I].
+    for (int k = 0; k < squarings; ++k) {
+        if (!zoh_product(exponential, exponential, model.n, cols, 1, next))
+            return NULL;
+        for (size_t i = 0; i < model.n; ++i) {
+            for (size_t j = model.n; j < cols; ++j) {
+                const size_t index = i * cols + j;
+                next[index] += exponential[index];
+                if (!isfinite(next[index]))
+                    return NULL;
+            }
+        }
+        double *previous = exponential;
+        exponential = next;
+        next = previous;
+    }
+    return exponential;
+}
+
+// Zero-order hold preserves the model's output matrices.
+bool SS_Discretize_ZOH(const SS_Model *continuous, double sample_period,
+                       SS_Model *discrete)
+{
+    if (!Is_Valid_SS_Model(continuous) || !discrete || discrete == continuous ||
+        !isfinite(sample_period) || sample_period <= 0)
+        return false;
+
+    const ModelView model = view(continuous);
+    if (model.n > SS_SIZE_MAX - model.p)
+        return false;
+    const size_t cols = model.n + model.p;
+    if (model.n > SS_SIZE_MAX / sizeof(double) / 4 / cols)
+        return false;
+    const size_t c_entries = model.q * model.n;
+    const size_t d_entries = model.q * model.p;
+    for (size_t i = 0; i < c_entries; ++i)
+        if (!isfinite(model.c[i]))
+            return false;
+    for (size_t i = 0; i < d_entries; ++i)
+        if (!isfinite(model.d[i]))
+            return false;
+
+    double *workspace = (double *)malloc(4 * model.n * cols * sizeof(*workspace));
+    if (!workspace)
+        return false;
+    const double *coefficients = zoh_exponential(model, sample_period, cols, workspace);
+    SS_Model result;
+    if (!coefficients || !Try_Init_SS_Model(&result, continuous->n, continuous->p,
+                                            continuous->q)) {
+        free(workspace);
+        return false;
+    }
+
+    bool ok = true;
+    for (size_t i = 0; i < model.n && ok; ++i) {
+        const double *row = coefficients + i * cols;
+        ok = copy_result(row, model.n, result.A->data + i * model.n) &&
+             copy_result(row + model.n, model.p, result.B->data + i * model.p);
+    }
+    free(workspace);
+    if (!ok) {
+        Delete_SS_Model(&result, result.n, result.p, result.q);
+        return false;
+    }
+    memcpy(result.C->data, model.c, c_entries * sizeof(*model.c));
+    memcpy(result.D->data, model.d, d_entries * sizeof(*model.d));
+    *discrete = result;
+    return true;
+}
+
 // Build the controllability matrix [B, A*B, ..., A^(n-1)*B].
 matrix *SS_Controllability_Matrix(const SS_Model *model)
 {

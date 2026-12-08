@@ -116,6 +116,12 @@ bool SS_Step_Simple(const SS_Model_Simple *model, SS_Time_Domain domain, float d
                     const float *x, size_t x_count, const float *u, size_t u_count,
                     float *next, size_t next_count);
 
+// Discretize a continuous model for inputs held constant over a positive,
+// finite sample period. C and D are copied. The distinct destination must
+// be new or have released its matrices. Failure leaves it unchanged.
+bool SS_Discretize_ZOH(const SS_Model *continuous, double sample_period,
+                       SS_Model *discrete);
+
 // Return newly allocated matrices. Release with deleteMatrix. NULL on failure.
 // Return the controllability matrix with n block columns.
 matrix *SS_Controllability_Matrix(const SS_Model *model);

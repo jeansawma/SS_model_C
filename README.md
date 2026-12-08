@@ -13,6 +13,9 @@ Run the target for your compiler mode from the repository directory.
 | C99 | `make test` | `make test-core` |
 | C++11 | `make test-cpp` | `make test-core-cpp` |
 
+Run the separate CSMPC test with `make test-control` for C99 or
+`make test-control-cpp` for C++11.
+
 The runner prints results for each test group. It reports the failed check
 and exits with a nonzero status on failure.
 
@@ -54,6 +57,29 @@ functions replace its contents on success. Release it with
 
 The fixed-capacity state-space functions use the `_Simple` suffix. Pass
 `SS_CONTINUOUS` or `SS_DISCRETE` to choose the time domain for a step.
+
+## Continuous-set model predictive control
+
+`SS_Discretize_ZOH` converts a continuous `SS_Model` to a discrete model for
+a sample period in seconds. The calculation holds the input constant over
+each sample and supports singular state matrices.
+
+`CSMPC_Init` takes a discrete `SS_Model`, the prediction and control
+horizons, and the state and input weights. Pass `Hx`, `Hu`, and `h` to
+impose `Hx*x[k+i+1] + Hu*u[k+i] <= h` at each prediction step. Pass three
+null pointers for an unconstrained problem. The controller stores the
+prediction and condensed QP matrices from slides 13–23 of `mpc2.pdf`.
+Inputs beyond the control horizon are set to zero in the prediction.
+
+Call `CSMPC_Solve` for the current state, apply the first input vector from
+the returned sequence, and repeat at the next sample. The condensed Hessian
+must be positive definite. An infeasible or unsuccessful solve returns a
+status and preserves the caller's input sequence. Release the controller
+with `CSMPC_Free`.
+
+`test_SS_Model_Control.cpp` exercises the RCRC example from `MPCCSMPC.m`.
+It uses the supplied reference-state augmentation, weights, constraints,
+horizons, and sample periods.
 
 ## Microcontroller integration
 
