@@ -1,11 +1,14 @@
 /*
  * Run the full regression suite from the repository root with `make test`.
+ * Run the core matrix and state-space checks with `make test-core`.
  * The Makefile compiles this .cpp file in C11 mode. The runner prints each
  * test group and exits with a failure status at the first failed check.
  */
 
 #include "SS_Model.h"
+#if SS_MODEL_ENABLE_POLES
 #include "ComplexMatrix.h"
+#endif
 #include "SS_Port.h"
 
 #include <float.h>
@@ -14,10 +17,6 @@
 #include <stdio.h>
 
 void exit(int status);
-
-enum { MAX_TEST_ORDER = 4 };
-
-static const double jordan_tolerance = 1e-8;
 
 // Report a failed assertion and stop the test run.
 static void check(bool condition, const char *message)
@@ -99,6 +98,10 @@ static void test_matrix_edge_cases(void)
     check(isfinite(magnitudeComplex(large)) && near(quotient.real, 1) &&
           near(quotient.imag, 0), "large complex magnitude and division stay finite");
 }
+
+#if SS_MODEL_ENABLE_POLES
+enum { MAX_TEST_ORDER = 4 };
+static const double jordan_tolerance = 1e-8;
 
 // Widen the components of a public Complex value for test calculations.
 static ComplexDouble as_scalar(Complex value)
@@ -323,6 +326,15 @@ static void test_invalid_spectral_inputs(void)
     Free_Complex_Matrix(&basis);
 }
 
+// Run the eigenvalue, eigenvector, and Jordan form checks.
+static void test_spectral_functions(void)
+{
+    test_eigenpairs();
+    test_jordan_form();
+    test_invalid_spectral_inputs();
+}
+#endif
+
 // Test dynamic-model initialization, evaluation, stepping, ranks, and transfer response.
 static void test_dynamic_model(void)
 {
@@ -424,7 +436,8 @@ static void test_simple_model(void)
           near_with_tolerance(result, 3 - 2 * exp(-0.1), 2e-7), "RK4 compared with analytic solution");
 }
 
-// Test complex and repeated poles, including hidden modes and invalid output lengths.
+#if SS_MODEL_ENABLE_POLES
+// Test complex and repeated poles, including hidden modes and invalid requests.
 static void test_ss_poles(void)
 {
     SS_Model model = {0};
@@ -436,6 +449,9 @@ static void test_ss_poles(void)
     // B and C are zero, so these modes cancel in the transfer matrix.
     check(SS_Poles(&model, poles, 3) && same_spectrum(poles, expected, 3),
           "dynamic poles include all internal modes");
+    for (size_t i = 0; i < sizeof(a) / sizeof(a[0]); ++i)
+        check(model.A->data[i] == a[i], "dynamic pole computation preserves A");
+    check(!SS_Poles(&model, NULL, 3), "dynamic poles reject a missing output buffer");
     Delete_SS_Model(&model, 3, 1, 1);
 
     SS_Model_Simple simple = {0};
@@ -445,18 +461,15 @@ static void test_ss_poles(void)
     const ComplexDouble repeated[] = {{0.5, 0}, {0.5, 0}};
     check(SS_Poles_Simple(&simple, poles, 2) && same_spectrum(poles, repeated, 2),
           "fixed-capacity pole calculation preserves algebraic multiplicity");
-    const Complex first_pole = poles[0];
-    check(!SS_Poles_Simple(&simple, poles, 1) && !SS_Poles(&model, poles, 3) &&
-          equalComplex(poles[0], first_pole), "invalid pole requests preserve output");
+    for (size_t i = 0; i < sizeof(defective) / sizeof(defective[0]); ++i)
+        check(simple.A[i] == defective[i], "fixed-capacity pole computation preserves A");
+    const Complex previous[] = {poles[0], poles[1], poles[2]};
+    check(!SS_Poles_Simple(&simple, poles, 1), "fixed-capacity poles reject a wrong output length");
+    check(!SS_Poles(&model, poles, 3), "dynamic poles reject a deleted model");
+    for (size_t i = 0; i < sizeof(poles) / sizeof(poles[0]); ++i)
+        check(equalComplex(poles[i], previous[i]), "invalid pole requests preserve output");
 }
-
-// Run the eigenvalue, eigenvector, and Jordan form checks.
-static void test_spectral_functions(void)
-{
-    test_eigenpairs();
-    test_jordan_form();
-    test_invalid_spectral_inputs();
-}
+#endif
 
 // Run the state-space tests for both model types.
 static void Test_SS_Model(void)
@@ -464,7 +477,6 @@ static void Test_SS_Model(void)
     test_dynamic_model();
     test_mimo_model();
     test_simple_model();
-    test_ss_poles();
 }
 
 // Report progress for one group, including when output is redirected.
@@ -480,8 +492,13 @@ static void run_test_group(const char *name, void (*run)(void))
 int main(void)
 {
     run_test_group("matrix utilities", test_matrix_edge_cases);
+#if SS_MODEL_ENABLE_POLES
     run_test_group("eigenvalues, eigenvectors, and Jordan form", test_spectral_functions);
-    run_test_group("state-space models and poles", Test_SS_Model);
+#endif
+    run_test_group("state-space models", Test_SS_Model);
+#if SS_MODEL_ENABLE_POLES
+    run_test_group("state-space poles", test_ss_poles);
+#endif
     puts("Matrix and state-space tests passed.");
     return 0;
 }

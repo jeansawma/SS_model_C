@@ -135,6 +135,12 @@ bool SS_Is_Observable_With_Tolerance(const SS_Model *model, double tolerance);
 bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *result,
                         size_t count);
 
+// Set to 0 in builds that omit the LAPACK-backed eigensolver.
+#ifndef SS_MODEL_ENABLE_POLES
+#define SS_MODEL_ENABLE_POLES 1
+#endif
+
+#if SS_MODEL_ENABLE_POLES
 // Return the n eigenvalues of A, including multiplicities, in an unspecified
 // order. In continuous time these are s-plane poles, and in discrete time
 // they are z-plane poles. Hidden modes of a nonminimal realization are included.
@@ -143,6 +149,8 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *result,
 bool SS_Poles(const SS_Model *model, Complex *poles, size_t count);
 // Compute the poles of a fixed-capacity model.
 bool SS_Poles_Simple(const SS_Model_Simple *model, Complex *poles, size_t count);
+
+#endif /* SS_MODEL_ENABLE_POLES */
 
 #endif /* SS_MODEL_H */
 
