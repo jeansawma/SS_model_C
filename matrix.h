@@ -12,11 +12,8 @@
 #ifndef MATRIX_H
 #define MATRIX_H
 
-#include <assert.h>
 #include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <stddef.h>
 
 #include "ComplexMatrix.h"
 

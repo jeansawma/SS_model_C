@@ -121,3 +121,73 @@ void divideAssignComplex(Complex* a, Complex b) {
 int equalComplex(Complex a, Complex b) {
     return (a.real == b.real && a.imag == b.imag);
 }
+
+// Construct a double-precision complex value.
+ComplexDouble complex_double_create(double real, double imag)
+{
+    ComplexDouble result = {real, imag};
+    return result;
+}
+
+// Add the real and imaginary components independently.
+ComplexDouble complex_double_add(ComplexDouble a, ComplexDouble b)
+{
+    return complex_double_create(a.real + b.real, a.imag + b.imag);
+}
+
+// Subtract the real and imaginary components independently.
+ComplexDouble complex_double_subtract(ComplexDouble a, ComplexDouble b)
+{
+    return complex_double_create(a.real - b.real, a.imag - b.imag);
+}
+
+// Multiply using the real and imaginary cross products.
+ComplexDouble complex_double_multiply(ComplexDouble a, ComplexDouble b)
+{
+    return complex_double_create(a.real * b.real - a.imag * b.imag,
+                                 a.real * b.imag + a.imag * b.real);
+}
+
+// Convert an extended-precision result, including overflow.
+static double complex_double_component(long double value)
+{
+    if (value > DBL_MAX)
+        return HUGE_VAL;
+    if (value < -DBL_MAX)
+        return -HUGE_VAL;
+    return (double)value;
+}
+
+// Scale the divisor before forming its squared magnitude.
+ComplexDouble complex_double_divide(ComplexDouble a, ComplexDouble b)
+{
+    if (b.imag == 0)
+        return complex_double_create(a.real / b.real, a.imag / b.real);
+    if (b.real == 0)
+        return complex_double_create(a.imag / b.imag, -a.real / b.imag);
+
+    const long double scale = fmax(fabs(b.real), fabs(b.imag));
+    const long double real = b.real / scale, imag = b.imag / scale;
+    const long double norm = real * real + imag * imag;
+    const long double ar = a.real / scale, ai = a.imag / scale;
+    return complex_double_create(complex_double_component((ar * real + ai * imag) / norm),
+                                 complex_double_component((ai * real - ar * imag) / norm));
+}
+
+// Multiply by a real factor without complex cross products.
+ComplexDouble complex_double_scale(ComplexDouble value, double factor)
+{
+    return complex_double_create(value.real * factor, value.imag * factor);
+}
+
+// Negate the imaginary component.
+ComplexDouble complex_double_conjugate(ComplexDouble value)
+{
+    return complex_double_create(value.real, -value.imag);
+}
+
+// Evaluate the norm using a scaled hypotenuse.
+double complex_double_magnitude(ComplexDouble value)
+{
+    return hypot(value.real, value.imag);
+}

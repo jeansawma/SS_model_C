@@ -101,4 +101,34 @@ void divideAssignComplex(Complex* a, Complex b);
  */
 int equalComplex(Complex a, Complex b);
 
+// Double-precision complex value for numerical routines.
+typedef struct {
+    double real;
+    double imag;
+} ComplexDouble;
+
+// Create a value from its real and imaginary components.
+ComplexDouble complex_double_create(double real, double imag);
+
+// Add two values component by component.
+ComplexDouble complex_double_add(ComplexDouble a, ComplexDouble b);
+
+// Subtract b from a component by component.
+ComplexDouble complex_double_subtract(ComplexDouble a, ComplexDouble b);
+
+// Multiply two complex values.
+ComplexDouble complex_double_multiply(ComplexDouble a, ComplexDouble b);
+
+// Divide a by a nonzero complex value b.
+ComplexDouble complex_double_divide(ComplexDouble a, ComplexDouble b);
+
+// Multiply both components by a real factor.
+ComplexDouble complex_double_scale(ComplexDouble value, double factor);
+
+// Return the complex conjugate.
+ComplexDouble complex_double_conjugate(ComplexDouble value);
+
+// Return the Euclidean magnitude.
+double complex_double_magnitude(ComplexDouble value);
+
 #endif // COMPLEX_H

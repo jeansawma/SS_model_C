@@ -62,8 +62,9 @@ Select C11 mode for the library sources, for example with `-x c -std=c11`
 in GCC or Clang. Keep `test_SS_Model.cpp` in the host test build. It supplies
 its own `main` and uses standard I/O.
 
-The full library needs a C implementation with complex arithmetic, a math
-library, and a heap. The fixed-capacity model stores its coefficients in
+Complex numbers use ordinary structs with real and imaginary fields. The
+full library needs a C math library and a heap. The runtime function
+declarations used by the library are in `SS_Port.h`. The fixed-capacity model stores its coefficients in
 arrays, while state evaluation and stepping currently allocate temporary
 buffers. Check memory and timing on the target before using them in a
 control loop.

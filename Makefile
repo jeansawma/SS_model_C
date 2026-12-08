@@ -6,7 +6,7 @@ LAPACK_LIBS = -llapack -lblas
 endif
 
 SOURCES = Complex.cpp ComplexMatrix.cpp matrix.cpp SS_Model.cpp SS_Poles.cpp test_SS_Model.cpp
-HEADERS = Complex.h ComplexMatrix.h matrix.h SS_Model.h
+HEADERS = Complex.h ComplexMatrix.h matrix.h SS_Model.h SS_Port.h
 TEST_BINARY = build/test_SS_Model
 
 .PHONY: all test

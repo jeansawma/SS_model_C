@@ -6,15 +6,14 @@
 
 #include "SS_Model.h"
 #include "ComplexMatrix.h"
+#include "SS_Port.h"
 
-#include <complex.h>
 #include <float.h>
-#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+
+void exit(int status);
 
 enum { MAX_TEST_ORDER = 4 };
 
@@ -25,7 +24,7 @@ static void check(bool condition, const char *message)
 {
     if (!condition) {
         fprintf(stderr, "FAIL: %s\n", message);
-        exit(EXIT_FAILURE);
+        exit(1);
     }
 }
 
@@ -57,16 +56,20 @@ static void capture_transmit(char *bytes, unsigned int length, unsigned long tim
 // Check allocation limits, transmission formatting, and inverse pivoting.
 static void test_matrix_edge_cases(void)
 {
-    check(!newOnes(INT_MAX, 2) && !newIdentity(INT_MAX, 2),
+    check(!newOnes(SS_INT_MAX, 2) && !newIdentity(SS_INT_MAX, 2),
           "matrix constructors reject overflowing dimensions");
 
     float data[] = {FLT_MAX};
     matrix scalar = {1, 1, data};
     char expected[sizeof(transmitted)];
     transmitted_size = 0;
-    snprintf(expected, sizeof(expected), "% 6.2f \r\n", (double)FLT_MAX);
+    const int expected_size = snprintf(expected, sizeof(expected), "% 6.2f \r\n", (double)FLT_MAX);
+    check(expected_size > 0 && (size_t)expected_size < sizeof(expected),
+          "format the expected transmission");
     check(TransmitMatrix(&scalar, capture_transmit) == 0 &&
-          strcmp(transmitted, expected) == 0, "transmit the largest finite float");
+          transmitted_size == (size_t)expected_size, "transmit the largest finite float");
+    for (size_t i = 0; i < transmitted_size; ++i)
+        check(transmitted[i] == expected[i], "match the formatted matrix transmission");
     check(TransmitMatrix(&scalar, NULL) != 0, "reject a missing transmit callback");
 
     float singular_data[] = {1, 2, 2, 4};
@@ -97,27 +100,40 @@ static void test_matrix_edge_cases(void)
           near(quotient.imag, 0), "large complex magnitude and division stay finite");
 }
 
-// Convert the public Complex value to a C11 complex value for calculations.
-static double complex as_scalar(Complex value)
+// Widen the components of a public Complex value for test calculations.
+static ComplexDouble as_scalar(Complex value)
 {
-    return (double)value.real + (double)value.imag * I;
+    return (ComplexDouble){value.real, value.imag};
 }
 
 // Calculate the squared magnitude of a complex number.
-static double norm_squared(double complex value)
+static double norm_squared(ComplexDouble value)
 {
-    return creal(value) * creal(value) + cimag(value) * cimag(value);
+    return value.real * value.real + value.imag * value.imag;
+}
+
+// Measure the absolute error between two complex results.
+static double distance(ComplexDouble a, ComplexDouble b)
+{
+    return hypot(a.real - b.real, a.imag - b.imag);
+}
+
+// Recompute a complex product independently of the library under test.
+static ComplexDouble reference_product(ComplexDouble a, ComplexDouble b)
+{
+    return (ComplexDouble){a.real * b.real - a.imag * b.imag,
+                           a.real * b.imag + a.imag * b.real};
 }
 
 // Match eigenvalues within tolerance regardless of order, including repeats.
-static bool same_spectrum(const Complex *actual, const double complex *expected, size_t count)
+static bool same_spectrum(const Complex *actual, const ComplexDouble *expected, size_t count)
 {
     check(count <= MAX_TEST_ORDER, "test spectrum fits match buffer");
     bool consumed[MAX_TEST_ORDER] = {false};
     for (size_t i = 0; i < count; ++i) {
         size_t match = 0;
         while (match < count &&
-               (consumed[match] || !(cabs(as_scalar(actual[i]) - expected[match]) <= 2e-6)))
+               (consumed[match] || !(distance(as_scalar(actual[i]), expected[match]) <= 2e-6)))
             ++match;
         if (match == count)
             return false;
@@ -132,7 +148,7 @@ static void test_eigenpairs(void)
     // Similar to the direct sum of a rotation/dilation block and [-2].
     float a[] = {3, -5, 0, 2.5f, -4, -1.5f, 0, -1, 1};
     const matrix input = {3, 3, a};
-    const double complex expected[] = {1 + I, 1 - I, -2};
+    const ComplexDouble expected[] = {{1, 1}, {1, -1}, {-2, 0}};
     Complex values[3] = {{0}};
     complex_matrix vectors = {0};
     check(Eigenvalues(&input, values, 3) && same_spectrum(values, expected, 3),
@@ -144,12 +160,15 @@ static void test_eigenpairs(void)
     for (int col = 0; col < 3; ++col) {
         double column_norm = 0;
         for (int row = 0; row < 3; ++row) {
-            double complex av = 0;
-            for (int k = 0; k < 3; ++k)
-                av += a[3 * row + k] * as_scalar(vectors.data[3 * k + col]);
-            const double complex v = as_scalar(vectors.data[3 * row + col]);
+            ComplexDouble av = {0};
+            for (int k = 0; k < 3; ++k) {
+                const ComplexDouble entry = as_scalar(vectors.data[3 * k + col]);
+                av.real += a[3 * row + k] * entry.real;
+                av.imag += a[3 * row + k] * entry.imag;
+            }
+            const ComplexDouble v = as_scalar(vectors.data[3 * row + col]);
             column_norm += norm_squared(v);
-            check(cabs(av - as_scalar(values[col]) * v) <= 2e-6,
+            check(distance(av, reference_product(as_scalar(values[col]), v)) <= 2e-6,
                   "each right eigenvector satisfies Av = lambda v");
         }
         check(near(column_norm, 1), "right eigenvectors have unit norm");
@@ -160,7 +179,7 @@ static void test_eigenpairs(void)
     check(Eigen_Decomposition(&smaller, values, 1, &vectors) &&
           vectors.rows == 1 && vectors.cols == 1 && vectors.data &&
           equalComplex(values[0], createComplex(-5, 0)) &&
-          near(cabs(as_scalar(vectors.data[0])), 1), "reuse eigenvector output at a new size");
+          near(norm_squared(as_scalar(vectors.data[0])), 1), "reuse eigenvector output at a new size");
     Free_Complex_Matrix(&vectors);
     Free_Complex_Matrix(&vectors);
     check(vectors.rows == 0 && vectors.cols == 0 && vectors.data == NULL,
@@ -171,33 +190,43 @@ static void test_eigenpairs(void)
 static void check_independent_basis(const complex_matrix *basis)
 {
     const int order = basis->rows;
-    double complex orthonormal[MAX_TEST_ORDER][MAX_TEST_ORDER] = {{0}};
+    ComplexDouble orthonormal[MAX_TEST_ORDER][MAX_TEST_ORDER];
     for (int col = 0; col < order; ++col) {
-        double complex *vector = orthonormal[col];
+        ComplexDouble *vector = orthonormal[col];
         double original_norm_squared = 0;
         for (int row = 0; row < order; ++row) {
             vector[row] = as_scalar(basis->data[order * row + col]);
             original_norm_squared += norm_squared(vector[row]);
         }
         for (int prev = 0; prev < col; ++prev) {
-            double complex projection = 0;
-            for (int row = 0; row < order; ++row)
-                projection += conj(orthonormal[prev][row]) * vector[row];
-            for (int row = 0; row < order; ++row)
-                vector[row] -= projection * orthonormal[prev][row];
+            ComplexDouble projection = {0};
+            for (int row = 0; row < order; ++row) {
+                const ComplexDouble q = orthonormal[prev][row];
+                const ComplexDouble term =
+                    reference_product((ComplexDouble){q.real, -q.imag}, vector[row]);
+                projection.real += term.real;
+                projection.imag += term.imag;
+            }
+            for (int row = 0; row < order; ++row) {
+                const ComplexDouble term = reference_product(projection, orthonormal[prev][row]);
+                vector[row].real -= term.real;
+                vector[row].imag -= term.imag;
+            }
         }
         double residual_squared = 0;
         for (int row = 0; row < order; ++row)
             residual_squared += norm_squared(vector[row]);
         check(residual_squared > 1e-12 * original_norm_squared, "Jordan basis is independent");
         const double column_norm = sqrt(residual_squared);
-        for (int row = 0; row < order; ++row)
-            vector[row] /= column_norm;
+        for (int row = 0; row < order; ++row) {
+            vector[row].real /= column_norm;
+            vector[row].imag /= column_norm;
+        }
     }
 }
 
 // Check the Jordan spectrum, block structure, and the identity A * P = P * J.
-static void check_jordan(float *a, int order, const double complex *expected, int expected_links,
+static void check_jordan(float *a, int order, const ComplexDouble *expected, int expected_links,
                          complex_matrix *jordan, complex_matrix *basis)
 {
     check(order > 0 && order <= MAX_TEST_ORDER, "test Jordan form fits check buffers");
@@ -213,22 +242,27 @@ static void check_jordan(float *a, int order, const double complex *expected, in
     int links = 0;
     for (int row = 0; row < order; ++row) {
         for (int col = 0; col < order; ++col) {
-            double complex ap = 0, pj = 0;
+            ComplexDouble ap = {0}, pj = {0};
             for (int k = 0; k < order; ++k) {
-                ap += a[order * row + k] * as_scalar(basis->data[order * k + col]);
-                pj += as_scalar(basis->data[order * row + k]) *
-                      as_scalar(jordan->data[order * k + col]);
+                const ComplexDouble entry = as_scalar(basis->data[order * k + col]);
+                const ComplexDouble term = reference_product(as_scalar(basis->data[order * row + k]),
+                                                             as_scalar(jordan->data[order * k + col]));
+                ap.real += a[order * row + k] * entry.real;
+                ap.imag += a[order * row + k] * entry.imag;
+                pj.real += term.real;
+                pj.imag += term.imag;
             }
-            check(cabs(ap - pj) <= 2e-6, "Jordan basis satisfies AP = PJ");
+            check(distance(ap, pj) <= 2e-6, "Jordan basis satisfies AP = PJ");
             if (row == col)
                 continue;
-            const double complex entry = as_scalar(jordan->data[order * row + col]);
-            if (col == row + 1 && cabs(entry - 1) <= 1e-6) {
-                check(cabs(as_scalar(diagonal[row]) - as_scalar(diagonal[col])) <= 1e-6,
+            const ComplexDouble entry = as_scalar(jordan->data[order * row + col]);
+            if (col == row + 1 && distance(entry, (ComplexDouble){1, 0}) <= 1e-6) {
+                check(distance(as_scalar(diagonal[row]), as_scalar(diagonal[col])) <= 1e-6,
                       "a Jordan chain connects equal eigenvalues");
                 ++links;
             } else {
-                check(cabs(entry) <= 1e-6, "entries outside Jordan blocks are zero");
+                check(distance(entry, (ComplexDouble){0}) <= 1e-6,
+                      "entries outside Jordan blocks are zero");
             }
         }
     }
@@ -240,19 +274,19 @@ static void check_jordan(float *a, int order, const double complex *expected, in
 static void test_jordan_form(void)
 {
     complex_matrix jordan = {0}, basis = {0};
-    const double complex repeated[] = {2, 2, -1};
+    const ComplexDouble repeated[] = {{2, 0}, {2, 0}, {-1, 0}};
     float defective[] = {5, -5, -3, 2.25f, -2.5f, -2.25f, 1.5f, -2, 0.5f};
     check_jordan(defective, 3, repeated, 1, &jordan, &basis);
     float diagonalizable[] = {4.25f, -4.5f, -2.25f, 2.25f, -2.5f, -2.25f,
                               0.75f, -1.5f, 1.25f};
     check_jordan(diagonalizable, 3, repeated, 0, &jordan, &basis);
-    const double complex zeros[] = {0, 0, 0};
+    const ComplexDouble zeros[3] = {{0}};
     float nilpotent[] = {0, 2, 1, 0, 0, 3, 0, 0, 0};
     check_jordan(nilpotent, 3, zeros, 2, &jordan, &basis);
-    const double complex conjugates[] = {1 + I, 1 - I, -2};
+    const ComplexDouble conjugates[] = {{1, 1}, {1, -1}, {-2, 0}};
     float complex_pair[] = {3, -5, 0, 2.5f, -4, -1.5f, 0, -1, 1};
     check_jordan(complex_pair, 3, conjugates, 0, &jordan, &basis);
-    const double complex complex_repeats[] = {1 + I, 1 + I, 1 - I, 1 - I};
+    const ComplexDouble complex_repeats[] = {{1, 1}, {1, 1}, {1, -1}, {1, -1}};
     float complex_defective[] = {1, -1, 1, 0, 1, 1, 0, 1,
                                  0, 0, 1, -1, 0, 0, 1, 1};
     check_jordan(complex_defective, 4, complex_repeats, 2, &jordan, &basis);
@@ -294,7 +328,7 @@ static void test_dynamic_model(void)
 {
     SS_Model model = {0};
     check(!Try_Init_SS_Model(&model, -1, 1, 1), "reject negative dimensions");
-    check(!Try_Init_SS_Model(&model, INT_MAX, 1, 1),
+    check(!Try_Init_SS_Model(&model, SS_INT_MAX, 1, 1),
           "reject overflowing matrix size");
     check(!Is_Valid_SS_Model(&model), "failed initialization clears model");
     check(Try_Init_SS_Model(&model, 2, 1, 1), "initialize dynamic model");
@@ -397,7 +431,7 @@ static void test_ss_poles(void)
     check(Try_Init_SS_Model(&model, 3, 1, 1), "initialize dynamic pole test");
     const float a[] = {0, -2, 0, 2, 0, 0, 0, 0, -3};
     memcpy(model.A->data, a, sizeof(a));
-    const double complex expected[] = {2 * I, -2 * I, -3};
+    const ComplexDouble expected[] = {{0, 2}, {0, -2}, {-3, 0}};
     Complex poles[3] = {{0}};
     // B and C are zero, so these modes cancel in the transfer matrix.
     check(SS_Poles(&model, poles, 3) && same_spectrum(poles, expected, 3),
@@ -408,7 +442,7 @@ static void test_ss_poles(void)
     Init_SS_Model_Simple(&simple, 2, 1, 1);
     const float defective[] = {0.5f, 1, 0, 0.5f};
     memcpy(simple.A, defective, sizeof(defective));
-    const double complex repeated[] = {0.5, 0.5};
+    const ComplexDouble repeated[] = {{0.5, 0}, {0.5, 0}};
     check(SS_Poles_Simple(&simple, poles, 2) && same_spectrum(poles, repeated, 2),
           "fixed-capacity pole calculation preserves algebraic multiplicity");
     const Complex first_pole = poles[0];
@@ -449,5 +483,5 @@ int main(void)
     run_test_group("eigenvalues, eigenvectors, and Jordan form", test_spectral_functions);
     run_test_group("state-space models and poles", Test_SS_Model);
     puts("Matrix and state-space tests passed.");
-    return EXIT_SUCCESS;
+    return 0;
 }

@@ -12,15 +12,16 @@
 
 
 #include "matrix.h"
+#include "SS_Port.h"
 #include <float.h>
-#include <limits.h>
-#include <stdint.h>
+#include <stdio.h>
 
 // Check element-count and allocation-size bounds before forming products.
 static bool valid_dimensions(int rows, int cols)
 {
-	return rows > 0 && cols > 0 && rows <= INT_MAX / cols &&
-	       (size_t)(rows * cols) <= SIZE_MAX / sizeof(float);
+	const size_t max_elements = SS_SIZE_MAX / sizeof(float);
+	return rows > 0 && cols > 0 && rows <= SS_INT_MAX / cols &&
+	       (unsigned int)(rows * cols) <= max_elements;
 }
 
 // Check that a matrix describes a nonempty buffer of a supported shape.
@@ -127,9 +128,9 @@ int getElement(matrix * mtx, int row, int col,
 int TransmitMatrix(matrix * mtx, void(*transmit)(char*, unsigned int, unsigned long)) {
 	if (!has_storage(mtx) || !transmit) return 1;
 
-	// Room for a sign, all integer digits, a locale decimal separator,
-	// two fractional digits, the trailing space, and the null terminator.
-	char m[FLT_MAX_10_EXP + MB_LEN_MAX + 8];
+	// Room for all integer digits, the sign, and the fixed-point suffix.
+	// The length check handles decimal separators that exceed this allowance.
+	char m[FLT_MAX_10_EXP + 16];
 	for (int row = 0; row < mtx->rows; ++row) {
 		for (int col = 0; col < mtx->cols; ++col) {
 			int len = snprintf(m, sizeof(m), "% 6.2f ", mtx->data[row * mtx->cols + col]);
@@ -254,7 +255,7 @@ matrix * Inv_Mat(matrix * mtx1, int * state)
 {
 	if (!state) return NULL;
 	*state = 1;
-	if (!has_storage(mtx1) || mtx1->rows != mtx1->cols || mtx1->cols > INT_MAX / 2)
+	if (!has_storage(mtx1) || mtx1->rows != mtx1->cols || mtx1->cols > SS_INT_MAX / 2)
 		return NULL;
 
 	const int nbl = mtx1->rows;

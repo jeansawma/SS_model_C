@@ -1,6 +1,5 @@
 #include "SS_Model.h"
-
-#include <string.h>
+#include "SS_Port.h"
 
 // Compute the dynamic model's poles from the eigenvalues of A.
 bool SS_Poles(const SS_Model *model, Complex *poles, size_t count)

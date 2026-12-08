@@ -9,12 +9,10 @@
 */
 
 #include "SS_Model.h"
+#include "SS_Port.h"
 
-#include <complex.h>
 #include <float.h>
-#include <limits.h>
 #include <math.h>
-#include <stdint.h>
 
 typedef struct {
     const float *a, *b, *c, *d;
@@ -37,7 +35,7 @@ static ModelView simple_view(const SS_Model_Simple *m)
 // Check that a matrix has data and the expected indexable dimensions.
 static bool has_shape(const matrix *m, int rows, int cols)
 {
-    return rows > 0 && cols > 0 && rows <= INT_MAX / cols &&
+    return rows > 0 && cols > 0 && rows <= SS_INT_MAX / cols &&
            m && m->data && m->rows == rows && m->cols == cols;
 }
 
@@ -83,7 +81,7 @@ static bool apply(ModelView m, bool output, const float *x, size_t nx,
                   const float *u, size_t nu, float *out, size_t count)
 {
     if (!x || !u || !out || nx != m.n || nu != m.p || count != (output ? m.q : m.n) ||
-        nx > SIZE_MAX / sizeof(double) || count > SIZE_MAX / sizeof(double) - nx)
+        nx > SS_SIZE_MAX / sizeof(double) || count > SS_SIZE_MAX / sizeof(double) - nx)
         return false;
 
     double *state = malloc((nx + count) * sizeof(*state));
@@ -105,7 +103,7 @@ static bool step(ModelView m, SS_Time_Domain domain, float dt,
     if (domain == SS_DISCRETE)
         return apply(m, false, x, nx, u, nu, out, count);
     if (domain != SS_CONTINUOUS || !isfinite(dt) || dt <= 0 || !x || !u || !out ||
-        nx != m.n || nu != m.p || count != m.n || nx > SIZE_MAX / sizeof(double) / 3)
+        nx != m.n || nu != m.p || count != m.n || nx > SS_SIZE_MAX / sizeof(double) / 3)
         return false;
 
     double *stage = malloc(3 * nx * sizeof(*stage));
@@ -130,27 +128,31 @@ static bool step(ModelView m, SS_Time_Domain domain, float dt,
 }
 
 // Reduce a matrix in place with partial pivoting and return the numerical rank.
-static size_t eliminate(double complex *values, size_t rows, size_t cols,
+static size_t eliminate(ComplexDouble *values, size_t rows, size_t cols,
                         size_t pivot_cols, double tolerance)
 {
     size_t rank = 0;
     for (size_t col = 0; col < pivot_cols && rank < rows; ++col) {
         size_t pivot = rank;
         for (size_t i = rank + 1; i < rows; ++i)
-            if (cabs(values[i * cols + col]) > cabs(values[pivot * cols + col]))
+            if (complex_double_magnitude(values[i * cols + col]) > complex_double_magnitude(values[pivot * cols + col]))
                 pivot = i;
-        if (cabs(values[pivot * cols + col]) <= tolerance)
+        if (complex_double_magnitude(values[pivot * cols + col]) <= tolerance)
             continue;
         for (size_t j = col; j < cols; ++j) {
-            double complex value = values[rank * cols + j];
+            ComplexDouble value = values[rank * cols + j];
             values[rank * cols + j] = values[pivot * cols + j];
             values[pivot * cols + j] = value;
         }
         for (size_t i = rank + 1; i < rows; ++i) {
-            const double complex factor = values[i * cols + col] / values[rank * cols + col];
-            values[i * cols + col] = 0;
-            for (size_t j = col + 1; j < cols; ++j)
-                values[i * cols + j] -= factor * values[rank * cols + j];
+            const ComplexDouble factor = complex_double_divide(values[i * cols + col],
+                                                               values[rank * cols + col]);
+            values[i * cols + col] = complex_double_create(0, 0);
+            for (size_t j = col + 1; j < cols; ++j) {
+                const size_t index = i * cols + j;
+                const ComplexDouble term = complex_double_multiply(factor, values[rank * cols + j]);
+                values[index] = complex_double_subtract(values[index], term);
+            }
         }
         ++rank;
     }
@@ -163,9 +165,9 @@ static bool full_rank(matrix *m, int n, double tolerance)
     if (!m)
         return false;
     const size_t entries = (size_t)m->rows * m->cols;
-    double complex *values = NULL;
+    ComplexDouble *values = NULL;
     bool ok = false;
-    if (entries > SIZE_MAX / sizeof(*values))
+    if (entries > SS_SIZE_MAX / sizeof(*values))
         goto done;
     values = malloc(entries * sizeof(*values));
     if (!values)
@@ -175,7 +177,7 @@ static bool full_rank(matrix *m, int n, double tolerance)
         const double value = m->data[i];
         if (!isfinite(value))
             goto done;
-        values[i] = value;
+        values[i] = complex_double_create(value, 0);
         scale = fmax(scale, fabs(value));
     }
     ok = eliminate(values, m->rows, m->cols, m->cols, tolerance * scale) == (size_t)n;
@@ -389,11 +391,11 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *out, size
 
     const ModelView m = view(model);
     const size_t cols = m.n + m.p;
-    if (count != m.q * m.p || m.n > SIZE_MAX / sizeof(double complex) / cols ||
-        count > SIZE_MAX / sizeof(Complex))
+    if (count != m.q * m.p || m.n > SS_SIZE_MAX / sizeof(ComplexDouble) / cols ||
+        count > SS_SIZE_MAX / sizeof(Complex))
         return false;
 
-    double complex *augmented = malloc(m.n * cols * sizeof(*augmented));
+    ComplexDouble *augmented = malloc(m.n * cols * sizeof(*augmented));
     Complex *result = NULL;
     bool ok = false;
     if (!augmented)
@@ -402,26 +404,31 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *out, size
     double scale = 0;
     for (size_t i = 0; i < m.n; ++i) {
         for (size_t j = 0; j < m.n; ++j) {
-            double complex value = -(double)m.a[i * m.n + j];
-            if (i == j)
-                value += point.real + I * (double)point.imag;
-            const double magnitude = cabs(value);
+            ComplexDouble value = complex_double_create(-(double)m.a[i * m.n + j], 0);
+            if (i == j) {
+                value.real += point.real;
+                value.imag = point.imag;
+            }
+            const double magnitude = complex_double_magnitude(value);
             if (!isfinite(magnitude))
                 goto done;
             augmented[i * cols + j] = value;
             scale = fmax(scale, magnitude);
         }
         for (size_t j = 0; j < m.p; ++j)
-            augmented[i * cols + m.n + j] = m.b[i * m.p + j];
+            augmented[i * cols + m.n + j] = complex_double_create(m.b[i * m.p + j], 0);
     }
     if (eliminate(augmented, m.n, cols, m.n, scale * m.n * DBL_EPSILON) != m.n)
         goto done;
     for (size_t i = m.n; i-- > 0;) {
         for (size_t j = m.n; j < cols; ++j) {
-            double complex rhs = augmented[i * cols + j];
-            for (size_t k = i + 1; k < m.n; ++k)
-                rhs -= augmented[i * cols + k] * augmented[k * cols + j];
-            augmented[i * cols + j] = rhs / augmented[i * cols + i];
+            ComplexDouble rhs = augmented[i * cols + j];
+            for (size_t k = i + 1; k < m.n; ++k) {
+                const ComplexDouble term = complex_double_multiply(augmented[i * cols + k],
+                                                                    augmented[k * cols + j]);
+                rhs = complex_double_subtract(rhs, term);
+            }
+            augmented[i * cols + j] = complex_double_divide(rhs, augmented[i * cols + i]);
         }
     }
 
@@ -430,12 +437,15 @@ bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *out, size
         goto done;
     for (size_t i = 0; i < m.q; ++i) {
         for (size_t j = 0; j < m.p; ++j) {
-            double complex value = m.d[i * m.p + j];
-            for (size_t k = 0; k < m.n; ++k)
-                value += (double)m.c[i * m.n + k] * augmented[k * cols + m.n + j];
-            if (!representable(creal(value)) || !representable(cimag(value)))
+            ComplexDouble value = complex_double_create(m.d[i * m.p + j], 0);
+            for (size_t k = 0; k < m.n; ++k) {
+                const ComplexDouble term = complex_double_scale(augmented[k * cols + m.n + j],
+                                                                 m.c[i * m.n + k]);
+                value = complex_double_add(value, term);
+            }
+            if (!representable(value.real) || !representable(value.imag))
                 goto done;
-            result[i * m.p + j] = createComplex((float)creal(value), (float)cimag(value));
+            result[i * m.p + j] = createComplex((float)value.real, (float)value.imag);
         }
     }
     memcpy(out, result, count * sizeof(*out));
