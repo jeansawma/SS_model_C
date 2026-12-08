@@ -1,14 +1,14 @@
 # SS_model_C
 
 Matrix and state-space functions for real, continuous- or discrete-time
-linear systems. The same sources compile in C99 and C++11. Spectral routines
-use an LP64 LAPACK library with the GNU Fortran calling convention.
+linear systems. The same sources compile in C99 and C++11 and link
+with the standard C runtime and math library.
 
 ## Build and test
 
 Run the target for your compiler mode from the repository directory.
 
-| Compiler mode | Full test suite | Core suite without LAPACK or BLAS |
+| Compiler mode | Full test suite | Core suite without spectral routines |
 | --- | --- | --- |
 | C99 | `make test` | `make test-core` |
 | C++11 | `make test-cpp` | `make test-core-cpp` |
@@ -21,15 +21,12 @@ The source files use the `.cpp` extension. For C99, the Makefile uses
 headers provide C linkage in C++ mode so a C++ application can call a
 library compiled as C.
 
-The full test build requires LAPACK and BLAS. On Debian or Ubuntu, install
-`liblapack-dev`. To select a library, override `LAPACK_LIBS`, for example
-`make test LAPACK_LIBS="-llapack -lblas"`. Unresolved `dgeev_` or `zgesvd_`
-symbols indicate a missing or incompatible LAPACK link.
-
 ## Spectral functions
 
 `matrix.h` declares the spectral functions. Their implementations and complex
-matrix storage helpers are in `ComplexMatrix.cpp`.
+matrix storage helpers are in `ComplexMatrix.cpp`. The spectral routines
+use a shifted QR eigensolver and Jacobi singular-value iteration.
+They have no LAPACK, BLAS, or Fortran link dependency.
 
 - `Eigenvalues` writes the spectrum of a real square matrix, including
   algebraic multiplicity. Allocate one `Complex` per row. The output order is
@@ -48,8 +45,8 @@ matrix storage helpers are in `ComplexMatrix.cpp`.
   per state.
 
 The spectral functions return `true` on success and leave their outputs
-unchanged on failure. Complex outputs use the library's existing
-single-precision `Complex` type.
+unchanged on failure, including when an iteration fails to converge.
+Complex outputs use the single-precision `Complex` type.
 
 Initialize each `complex_matrix` output with `{0}` before its first use. The
 functions replace its contents on success. Release it with
@@ -69,10 +66,10 @@ Complex numbers use ordinary structs with real and imaginary fields. The
 full library needs a C math library and a heap. The runtime function
 declarations used by the library are in `SS_Port.h`. The fixed-capacity model
 stores its coefficients in arrays, while state evaluation and stepping
-allocate temporary buffers. Check memory and timing on the target before using them in a
-control loop.
+allocate temporary buffers. The spectral routines also allocate workspace
+for their iterations. Check memory and timing on the target before using
+these routines in a control loop.
 
-Eigenvalue, eigenvector, Jordan, and pole routines need LAPACK and BLAS
-built for the target with a compatible ABI. For state-space evaluation and
-stepping without the spectral routines, compile `SS_Model.cpp`, `matrix.cpp`,
-and `Complex.cpp` with `-DSS_MODEL_ENABLE_POLES=0` and link the C math library.
+For state-space evaluation and stepping without the spectral routines,
+compile `SS_Model.cpp`, `matrix.cpp`, and `Complex.cpp` with
+`-DSS_MODEL_ENABLE_POLES=0` and link the C math library.

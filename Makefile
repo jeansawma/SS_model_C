@@ -1,10 +1,5 @@
 CFLAGS ?= -O2 -Wall -Wextra -Wpedantic
 CXXFLAGS ?= -O2 -Wall -Wextra -Wpedantic
-# Use the Linux runtime library when the development symlink is unavailable.
-LAPACK_LIBS ?= $(shell $(CC) -print-file-name=liblapack.so.3 | sed -n '/\//p')
-ifeq ($(strip $(LAPACK_LIBS)),)
-LAPACK_LIBS = -llapack -lblas
-endif
 
 CORE_SOURCES = Complex.cpp matrix.cpp SS_Model.cpp test_SS_Model.cpp
 SOURCES = $(CORE_SOURCES) ComplexMatrix.cpp
@@ -31,7 +26,7 @@ test-core-cpp: $(TEST_CORE_CPP_BINARY)
 
 $(TEST_BINARY): $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) -std=c99 $(CFLAGS) $(LDFLAGS) -x c $(SOURCES) -x none -o $@ $(LAPACK_LIBS) $(LDLIBS) -lm
+	$(CC) $(CPPFLAGS) -std=c99 $(CFLAGS) $(LDFLAGS) -x c $(SOURCES) -x none -o $@ $(LDLIBS) -lm
 
 $(TEST_CORE_BINARY): $(CORE_SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
@@ -39,7 +34,7 @@ $(TEST_CORE_BINARY): $(CORE_SOURCES) $(HEADERS) Makefile
 
 $(TEST_CPP_BINARY): $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(CXX) $(CPPFLAGS) -std=c++11 $(CXXFLAGS) $(LDFLAGS) $(SOURCES) -o $@ $(LAPACK_LIBS) $(LDLIBS) -lm
+	$(CXX) $(CPPFLAGS) -std=c++11 $(CXXFLAGS) $(LDFLAGS) $(SOURCES) -o $@ $(LDLIBS) -lm
 
 $(TEST_CORE_CPP_BINARY): $(CORE_SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)

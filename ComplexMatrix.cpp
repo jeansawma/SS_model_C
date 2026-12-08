@@ -4,36 +4,6 @@
 #include <float.h>
 #include <math.h>
 
-// LAPACK COMPLEX*16 uses two adjacent doubles in real/imaginary order.
-typedef char LapackComplexLayoutCheck[
-    offsetof(ComplexDouble, real) == 0 &&
-    offsetof(ComplexDouble, imag) == sizeof(double) &&
-    sizeof(ComplexDouble) == 2 * sizeof(double) ? 1 : -1];
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-// LP64 LAPACK eigensolver for nonsymmetric real matrices.
-// The trailing arguments are GNU Fortran CHARACTER lengths.
-extern void dgeev_(const char *jobvl, const char *jobvr, const int *n,
-                   double *a, const int *lda, double *wr, double *wi,
-                   double *vl, const int *ldvl, double *vr, const int *ldvr,
-                   double *work, const int *lwork, int *info,
-                   size_t jobvl_length, size_t jobvr_length);
-
-// LP64 LAPACK singular-value decomposition for complex matrices.
-// The trailing arguments are GNU Fortran CHARACTER lengths.
-extern void zgesvd_(const char *jobu, const char *jobvt, const int *m, const int *n,
-                    ComplexDouble *a, const int *lda, double *s, ComplexDouble *u,
-                    const int *ldu, ComplexDouble *vt, const int *ldvt,
-                    ComplexDouble *work, const int *lwork, double *rwork, int *info,
-                    size_t jobu_len, size_t jobvt_len);
-
-#ifdef __cplusplus
-}
-#endif
-
 /* Complex matrix ownership and conversions. */
 
 // Release row-major data and clear the owning output object.
@@ -88,109 +58,400 @@ static bool spectral_export_complex_matrix(int rows, int cols, const ComplexDoub
 
 /* Eigenvalues and right eigenvectors. */
 
-// Allocate eigenvalues and optional row-major right eigenvectors from DGEEV.
-// Transfer ownership to the caller only after the computation succeeds.
+// Divide by a positive real magnitude without forming its reciprocal.
+static ComplexDouble eigen_unscale(ComplexDouble value, double magnitude)
+{
+    return complex_double_create(value.real / magnitude, value.imag / magnitude);
+}
+
+// Use radix-two diagonal similarities to balance off-diagonal row and column norms.
+static void eigen_balance(ComplexDouble *h, size_t n, int *powers)
+{
+    for (unsigned int sweep = 0; sweep < 64; ++sweep) {
+        bool changed = false;
+        for (size_t i = 0; i < n; ++i) {
+            double row = 0, col = 0, row_min = DBL_MAX, col_min = DBL_MAX;
+            for (size_t j = 0; j < n; ++j) {
+                if (j == i)
+                    continue;
+                const double x = fabs(h[i * n + j].real), y = fabs(h[j * n + i].real);
+                row += x;
+                col += y;
+                if (x > 0)
+                    row_min = fmin(row_min, x);
+                if (y > 0)
+                    col_min = fmin(col_min, y);
+            }
+            if (row == 0 || col == 0)
+                continue;
+
+            int row_exp, col_exp;
+            (void)frexp(row, &row_exp);
+            (void)frexp(col, &col_exp);
+            const int difference = row_exp - col_exp;
+            int shift = difference / 2;
+            const int alternate = shift + (difference > 0 ? 1 : -1);
+            double balanced = scalbn(row, -shift) + scalbn(col, shift);
+            const double alternate_norm = scalbn(row, -alternate) + scalbn(col, alternate);
+            if (alternate_norm < balanced) {
+                balanced = alternate_norm;
+                shift = alternate;
+            }
+            const int exponent_limit = SS_INT_MAX / 4;
+            if (shift == 0 || balanced >= 0.95 * (row + col) ||
+                powers[i] + shift < -exponent_limit || powers[i] + shift > exponent_limit ||
+                scalbn(row_min, -shift) == 0 || scalbn(col_min, shift) == 0)
+                continue;
+
+            powers[i] += shift;
+            for (size_t j = 0; j < n; ++j) {
+                if (j == i)
+                    continue;
+                h[i * n + j].real = scalbn(h[i * n + j].real, -shift);
+                h[j * n + i].real = scalbn(h[j * n + i].real, shift);
+            }
+            changed = true;
+        }
+        if (!changed)
+            break;
+    }
+}
+
+// Reduce the real input to Hessenberg shape by orthogonal similarity.
+static void eigen_hessenberg(ComplexDouble *h, ComplexDouble *q, size_t n, double *v)
+{
+    for (size_t col = 0; col + 2 < n; ++col) {
+        const size_t first = col + 1;
+        double tail = 0;
+        for (size_t row = first + 1; row < n; ++row)
+            tail = hypot(tail, h[row * n + col].real);
+        if (tail == 0)
+            continue;
+        const double head = h[first * n + col].real;
+        const double norm = hypot(head, tail);
+        const double sign = copysign(1.0, head);
+        v[first] = head / norm + sign;
+        double sum = v[first] * v[first];
+        for (size_t row = first + 1; row < n; ++row) {
+            v[row] = h[row * n + col].real / norm;
+            sum += v[row] * v[row];
+            h[row * n + col].real = 0;
+        }
+        h[first * n + col].real = -sign * norm;
+        const double factor = 2 / sum;
+        for (size_t j = first; j < n; ++j) {
+            double projection = 0;
+            for (size_t i = first; i < n; ++i)
+                projection += v[i] * h[i * n + j].real;
+            projection *= factor;
+            for (size_t i = first; i < n; ++i)
+                h[i * n + j].real -= projection * v[i];
+        }
+        for (size_t i = 0; i < n; ++i) {
+            double projection = 0;
+            double q_projection = 0;
+            for (size_t j = first; j < n; ++j) {
+                projection += h[i * n + j].real * v[j];
+                if (q)
+                    q_projection += q[i * n + j].real * v[j];
+            }
+            projection *= factor;
+            q_projection *= factor;
+            for (size_t j = first; j < n; ++j) {
+                h[i * n + j].real -= projection * v[j];
+                if (q)
+                    q[i * n + j].real -= q_projection * v[j];
+            }
+        }
+    }
+}
+
+// Check whether setting a subdiagonal to zero preserves the local spectrum.
+static bool eigen_can_split(const ComplexDouble *h, size_t n, size_t row, size_t end)
+{
+    const ComplexDouble a = h[(row - 1) * n + row - 1];
+    const ComplexDouble d = h[row * n + row];
+    const double sub = complex_double_magnitude(h[row * n + row - 1]);
+    if (sub <= DBL_MIN)
+        return true;
+    double scale = complex_double_magnitude(a) + complex_double_magnitude(d);
+    if (scale == 0) {
+        if (row > 1)
+            scale += complex_double_magnitude(h[(row - 1) * n + row - 2]);
+        if (row + 1 < end)
+            scale += complex_double_magnitude(h[(row + 1) * n + row]);
+    }
+    if (sub > DBL_EPSILON * scale)
+        return false;
+
+    // A small subdiagonal can still matter when the superdiagonal is large.
+    const double super = complex_double_magnitude(h[(row - 1) * n + row]);
+    const double gap = complex_double_magnitude(complex_double_subtract(a, d));
+    const double diagonal = complex_double_magnitude(d);
+    const double ab = fmax(sub, super), ba = fmin(sub, super);
+    const double aa = fmax(diagonal, gap), bb = fmin(diagonal, gap);
+    const double total = aa + ab;
+    return ba * (ab / total) <= fmax(DBL_MIN, DBL_EPSILON * (bb * (aa / total)));
+}
+
+// Return the complex square root with nonnegative real component.
+static ComplexDouble eigen_square_root(ComplexDouble value)
+{
+    const double length = complex_double_magnitude(value);
+    if (length == 0)
+        return value;
+    const double major = sqrt(0.5 * (length + fabs(value.real)));
+    if (value.real >= 0)
+        return complex_double_create(major, (value.imag / major) * 0.5);
+    const double imag = copysign(major, value.imag);
+    return complex_double_create((value.imag / imag) * 0.5, imag);
+}
+
+// Pick the eigenvalue of the trailing 2 by 2 block nearest its last diagonal.
+static ComplexDouble eigen_shift(const ComplexDouble *h, size_t n, size_t end)
+{
+    const size_t last = end - 1;
+    const size_t prev = last - 1;
+    const ComplexDouble d = h[last * n + last];
+    const ComplexDouble gap = complex_double_scale(
+        complex_double_subtract(d, h[prev * n + prev]), 0.5);
+    const ComplexDouble product = complex_double_multiply(h[prev * n + last], h[last * n + prev]);
+    const ComplexDouble root = eigen_square_root(
+        complex_double_add(complex_double_multiply(gap, gap), product));
+    const ComplexDouble plus = complex_double_add(gap, root);
+    const ComplexDouble minus = complex_double_subtract(gap, root);
+    const double plus_norm = complex_double_magnitude(plus);
+    const double minus_norm = complex_double_magnitude(minus);
+    if (plus_norm == 0 && minus_norm == 0)
+        return d;
+    const ComplexDouble divisor = plus_norm >= minus_norm ? plus : minus;
+    return complex_double_add(d, complex_double_divide(product, divisor));
+}
+
+// Apply the right half of a unitary rotation to two columns.
+static void eigen_rotate_columns(ComplexDouble *a, size_t n, size_t rows, size_t col,
+                                 double c, ComplexDouble s)
+{
+    const ComplexDouble conjugate = complex_double_conjugate(s);
+    for (size_t i = 0; i < rows; ++i) {
+        ComplexDouble *left = a + i * n + col;
+        ComplexDouble *right = left + 1;
+        const ComplexDouble x = *left, y = *right;
+        *left = complex_double_add(complex_double_scale(x, c),
+                                   complex_double_multiply(y, conjugate));
+        *right = complex_double_subtract(complex_double_scale(y, c),
+                                         complex_double_multiply(x, s));
+    }
+}
+
+// Chase one bulge through a Hessenberg block using an implicit shifted QR step.
+static void eigen_qr_step(ComplexDouble *h, ComplexDouble *q, size_t n,
+                          size_t first, size_t end, ComplexDouble shift)
+{
+    for (size_t i = first; i + 1 < end; ++i) {
+        const size_t start = i == first ? i : i - 1;
+        const ComplexDouble diagonal = h[i * n + start];
+        const ComplexDouble x = i == first ? complex_double_subtract(diagonal, shift) : diagonal;
+        const ComplexDouble y = h[(i + 1) * n + start];
+        const double x_norm = complex_double_magnitude(x);
+        const double y_norm = complex_double_magnitude(y);
+        if (y_norm == 0)
+            continue;
+        const double norm = hypot(x_norm, y_norm);
+        const ComplexDouble phase = x_norm > 0 ? eigen_unscale(x, x_norm)
+                                                : complex_double_create(1, 0);
+        const double c = x_norm / norm;
+        const ComplexDouble s = complex_double_multiply(
+            phase, eigen_unscale(complex_double_conjugate(y), norm));
+        const ComplexDouble conjugate = complex_double_conjugate(s);
+
+        for (size_t j = start; j < n; ++j) {
+            const ComplexDouble a = h[i * n + j], b = h[(i + 1) * n + j];
+            h[i * n + j] = complex_double_add(complex_double_scale(a, c),
+                                              complex_double_multiply(s, b));
+            h[(i + 1) * n + j] = complex_double_subtract(complex_double_scale(b, c),
+                                                        complex_double_multiply(conjugate, a));
+        }
+        if (i != first)
+            h[(i + 1) * n + start] = complex_double_create(0, 0);
+        eigen_rotate_columns(h, n, i + 3 < end ? i + 3 : end, i, c, s);
+        if (q)
+            eigen_rotate_columns(q, n, n, i, c, s);
+    }
+}
+
+// Triangularize the Hessenberg matrix with bounded shifted QR iterations.
+static bool eigen_schur(ComplexDouble *h, ComplexDouble *q, size_t n)
+{
+    size_t end = n;
+    unsigned int iterations = 0;
+    while (end > 1) {
+        size_t first = end - 1;
+        while (first > 0 && !eigen_can_split(h, n, first, end))
+            --first;
+        if (first > 0)
+            h[first * n + first - 1] = complex_double_create(0, 0);
+        if (first == end - 1) {
+            --end;
+            iterations = 0;
+            continue;
+        }
+
+        if (++iterations > 256)
+            return false;
+        ComplexDouble shift = eigen_shift(h, n, end);
+        if (iterations % 12 == 0) {
+            const double bump = complex_double_magnitude(h[(end - 1) * n + end - 2]);
+            const ComplexDouble perturbation = complex_double_create(0.75 * bump, 0.25 * bump);
+            shift = complex_double_add(h[(end - 1) * n + end - 1], perturbation);
+        }
+        if (!isfinite(shift.real) || !isfinite(shift.imag))
+            return false;
+        eigen_qr_step(h, q, n, first, end, shift);
+    }
+    return true;
+}
+
+// Solve for each right eigenvector in Schur coordinates and map it through Q.
+static bool eigen_right_vectors(const ComplexDouble *h, const ComplexDouble *q,
+                                size_t n, const int *powers, ComplexDouble *work,
+                                ComplexDouble *vectors)
+{
+    for (size_t col = 0; col < n; ++col) {
+        const ComplexDouble lambda = h[col * n + col];
+        work[col] = complex_double_create(1, 0);
+        for (size_t j = col; j-- > 0;) {
+            ComplexDouble rhs = complex_double_create(0, 0);
+            for (size_t k = j + 1; k <= col; ++k)
+                rhs = complex_double_subtract(rhs, complex_double_multiply(h[j * n + k], work[k]));
+            const ComplexDouble diagonal = h[j * n + j];
+            ComplexDouble divisor = complex_double_subtract(diagonal, lambda);
+            const double floor = fmax(DBL_MIN / DBL_EPSILON, DBL_EPSILON *
+                fmax(complex_double_magnitude(diagonal), complex_double_magnitude(lambda)));
+            double divisor_norm = complex_double_magnitude(divisor);
+            if (divisor_norm < floor) {
+                divisor = complex_double_create(floor, 0);
+                divisor_norm = floor;
+            }
+            const double rhs_norm = complex_double_magnitude(rhs);
+            if (rhs_norm > divisor_norm) {
+                const double shrink = divisor_norm / rhs_norm;
+                for (size_t k = j + 1; k <= col; ++k)
+                    work[k] = complex_double_scale(work[k], shrink);
+                work[j] = complex_double_divide(eigen_unscale(rhs, rhs_norm),
+                                                 eigen_unscale(divisor, divisor_norm));
+            } else {
+                work[j] = complex_double_divide(rhs, divisor);
+            }
+        }
+
+        int exponent = 0;
+        bool nonzero = false;
+        for (size_t row = 0; row < n; ++row) {
+            ComplexDouble value = complex_double_create(0, 0);
+            for (size_t k = 0; k <= col; ++k)
+                value = complex_double_add(value, complex_double_multiply(q[row * n + k], work[k]));
+            vectors[row * n + col] = value;
+            if (value.real != 0 || value.imag != 0) {
+                int row_exp;
+                (void)frexp(fmax(fabs(value.real), fabs(value.imag)), &row_exp);
+                row_exp += powers ? powers[row] : 0;
+                if (!nonzero || row_exp > exponent)
+                    exponent = row_exp;
+                nonzero = true;
+            }
+        }
+        double norm = 0;
+        for (size_t row = 0; row < n; ++row) {
+            ComplexDouble *value = vectors + row * n + col;
+            const int shift = (powers ? powers[row] : 0) - exponent;
+            value->real = scalbn(value->real, shift);
+            value->imag = scalbn(value->imag, shift);
+            norm = hypot(norm, complex_double_magnitude(*value));
+        }
+        if (!isfinite(norm) || norm == 0)
+            return false;
+        for (size_t row = 0; row < n; ++row)
+            vectors[row * n + col] = eigen_unscale(vectors[row * n + col], norm);
+    }
+    return true;
+}
+
+// Allocate eigenvalues and optional row-major right eigenvectors on success.
 static bool spectral_compute_eigenpairs(const matrix *input, ComplexDouble **values,
-                                 ComplexDouble **vectors)
+                                        ComplexDouble **vectors)
 {
     if (!input || !input->data || input->rows <= 0 || input->cols != input->rows ||
         input->rows > SS_INT_MAX / input->rows || !values || values == vectors)
         return false;
 
-    const int n = input->rows;
-    if ((size_t)n > SS_SIZE_MAX / sizeof(double) / (size_t)n ||
-        (vectors && (size_t)n > SS_SIZE_MAX / sizeof(ComplexDouble) / (size_t)n))
+    const size_t n = (size_t)input->rows;
+    if (n > SS_SIZE_MAX / sizeof(ComplexDouble) / n)
         return false;
-    const size_t entries = (size_t)n * n;
-    bool success = false;
-    ComplexDouble *computed_values = NULL, *computed_vectors = NULL;
-    double *work = NULL;
-    double *a = (double *)malloc(entries * sizeof(*a));
-    double *wr = (double *)malloc((size_t)n * sizeof(*wr));
-    double *wi = (double *)malloc((size_t)n * sizeof(*wi));
-    double right_unused = 0.0;
-    double *vr = vectors ? (double *)malloc(entries * sizeof(*vr)) : &right_unused;
-    const char jobvl = 'N';
-    const char jobvr = vectors ? 'V' : 'N';
-    const int ldvl = 1;
-    const int ldvr = vectors ? n : 1;
-    double vl = 0.0, work_query = 0.0;
-    int work_size = -1, info = 0;
-    if (!a || !wr || !wi || !vr)
-        goto cleanup;
-
-    for (int row = 0; row < n; ++row) {
-        for (int col = 0; col < n; ++col) {
-            const float value = input->data[(size_t)row * n + col];
+    const size_t entries = n * n;
+    bool lower = true, upper = true;
+    double magnitude = 0;
+    for (size_t row = 0; row < n; ++row) {
+        for (size_t col = 0; col < n; ++col) {
+            const double value = input->data[row * n + col];
             if (!isfinite(value))
-                goto cleanup;
-            a[(size_t)col * n + row] = value;
+                return false;
+            magnitude = fmax(magnitude, fabs(value));
+            if (value != 0 && row < col)
+                lower = false;
+            if (value != 0 && row > col)
+                upper = false;
         }
     }
 
-    dgeev_(&jobvl, &jobvr, &n, a, &n, wr, wi, &vl, &ldvl,
-           vr, &ldvr, &work_query, &work_size, &info, 1, 1);
-    if (info != 0 || !isfinite(work_query) || work_query < 1 || work_query > SS_INT_MAX)
+    int exponent = 0;
+    (void)frexp(magnitude, &exponent);
+    const bool reverse = lower && !upper;
+    bool success = false;
+    ComplexDouble *h = (ComplexDouble *)malloc(entries * sizeof(*h));
+    ComplexDouble *q = vectors ? (ComplexDouble *)calloc(entries, sizeof(*q)) : NULL;
+    ComplexDouble *computed_values = (ComplexDouble *)malloc(n * sizeof(*computed_values));
+    ComplexDouble *computed_vectors = vectors ? (ComplexDouble *)malloc(entries * sizeof(*computed_vectors)) : NULL;
+    ComplexDouble *backsolve = vectors ? (ComplexDouble *)malloc(n * sizeof(*backsolve)) : NULL;
+    double *reflector = !upper && !lower ? (double *)malloc(n * sizeof(*reflector)) : NULL;
+    int *powers = !upper && !lower ? (int *)calloc(n, sizeof(*powers)) : NULL;
+    if (!h || !computed_values || (vectors && (!q || !computed_vectors || !backsolve)) ||
+        (!upper && !lower && (!reflector || !powers)))
         goto cleanup;
 
-    work_size = (int)work_query;
-    if ((size_t)work_size > SS_SIZE_MAX / sizeof(*work))
-        goto cleanup;
-    work = (double *)malloc((size_t)work_size * sizeof(*work));
-    if (!work)
-        goto cleanup;
-    dgeev_(&jobvl, &jobvr, &n, a, &n, wr, wi, &vl, &ldvl,
-           vr, &ldvr, work, &work_size, &info, 1, 1);
-    if (info != 0)
-        goto cleanup;
-
-    computed_values = (ComplexDouble *)malloc((size_t)n * sizeof(*computed_values));
-    if (!computed_values)
-        goto cleanup;
-
-    for (int col = 0; col < n; ++col) {
-        if (!isfinite(wr[col]) || !isfinite(wi[col]))
-            goto cleanup;
-        computed_values[col] = complex_double_create(wr[col], wi[col]);
-    }
-
-    if (vectors) {
-        for (size_t i = 0; i < entries; ++i)
-            if (!isfinite(vr[i]))
-                goto cleanup;
-
-        computed_vectors = (ComplexDouble *)malloc(entries * sizeof(*computed_vectors));
-        if (!computed_vectors)
-            goto cleanup;
-
-        for (int col = 0; col < n; ++col) {
-            if ((wi[col] > 0 && col == n - 1) || (wi[col] < 0 && col == 0))
-                goto cleanup;
-
-            for (int row = 0; row < n; ++row) {
-                // LAPACK stores a conjugate pair in successive real columns,
-                // with the real part first and the imaginary part second.
-                double real = vr[(size_t)col * n + row];
-                double imag = 0;
-                if (wi[col] > 0)
-                    imag = vr[(size_t)(col + 1) * n + row];
-                else if (wi[col] < 0) {
-                    imag = -real;
-                    real = vr[(size_t)(col - 1) * n + row];
-                }
-                computed_vectors[(size_t)row * n + col] = complex_double_create(real, imag);
-            }
+    for (size_t row = 0; row < n; ++row) {
+        const size_t source_row = reverse ? n - 1 - row : row;
+        if (q)
+            q[source_row * n + row] = complex_double_create(1, 0);
+        for (size_t col = 0; col < n; ++col) {
+            const size_t source_col = reverse ? n - 1 - col : col;
+            h[row * n + col] = complex_double_create(
+                scalbn(input->data[source_row * n + source_col], -exponent), 0);
         }
     }
+    if (reflector) {
+        eigen_balance(h, n, powers);
+        eigen_hessenberg(h, q, n, reflector);
+    }
+    if (!eigen_schur(h, q, n))
+        goto cleanup;
+    for (size_t i = 0; i < n; ++i) {
+        const ComplexDouble value = h[i * n + i];
+        const double real = scalbn(value.real, exponent), imag = scalbn(value.imag, exponent);
+        if (!isfinite(real) || !isfinite(imag))
+            goto cleanup;
+        computed_values[i] = complex_double_create(real, imag);
+    }
+    if (vectors && !eigen_right_vectors(h, q, n, powers, backsolve, computed_vectors))
+        goto cleanup;
     success = true;
 
 cleanup:
-    free(a);
-    free(wr);
-    free(wi);
-    if (vectors)
-        free(vr);
-    free(work);
+    free(h);
+    free(q);
+    free(backsolve);
+    free(reflector);
+    free(powers);
     if (success) {
         *values = computed_values;
         if (vectors)
@@ -200,6 +461,67 @@ cleanup:
         free(computed_vectors);
     }
     return success;
+}
+
+// Keep conjugate partners adjacent in the public spectrum, with positive imaginary part first.
+static void order_conjugate_pairs(ComplexDouble *values, ComplexDouble *vectors, size_t n)
+{
+    double scale = 0;
+    for (size_t i = 0; i < n; ++i)
+        scale = fmax(scale, complex_double_magnitude(values[i]));
+    const double rounding = 64 * DBL_EPSILON * scale;
+
+    for (size_t i = 0; i < n; ++i) {
+        const ComplexDouble value = values[i];
+        if (value.imag == 0)
+            continue;
+        const ComplexDouble conjugate = complex_double_conjugate(value);
+        size_t partner = n;
+        double best = DBL_MAX;
+        for (size_t j = i + 1; j < n; ++j) {
+            if (values[j].imag == 0 || (value.imag > 0) == (values[j].imag > 0))
+                continue;
+            const double separation = complex_double_magnitude(
+                complex_double_subtract(values[j], conjugate));
+            const double allowance = rounding + 0.25 *
+                fmin(fabs(value.imag), fabs(values[j].imag));
+            if (separation <= allowance && separation < best) {
+                best = separation;
+                partner = j;
+            }
+        }
+        if (partner == n) {
+            if (fabs(value.imag) <= rounding)
+                values[i].imag = 0;
+            continue;
+        }
+
+        // Replace differences at rounding scale by a shared conjugate pair.
+        if (best <= rounding) {
+            const ComplexDouble average = complex_double_add(complex_double_scale(value, 0.5),
+                complex_double_scale(complex_double_conjugate(values[partner]), 0.5));
+            values[i] = average;
+            values[partner] = complex_double_conjugate(average);
+        }
+        const size_t next = i + 1;
+        const size_t first = value.imag > 0 ? i : partner;
+        const size_t second = value.imag > 0 ? partner : i;
+        const ComplexDouble positive = values[first], negative = values[second];
+        const ComplexDouble displaced = values[next];
+        values[partner] = displaced;
+        values[i] = positive;
+        values[next] = negative;
+        if (vectors) {
+            for (size_t row = 0; row < n; ++row) {
+                ComplexDouble *entries = vectors + row * n;
+                const ComplexDouble right = entries[first], left = entries[second];
+                entries[partner] = entries[next];
+                entries[i] = right;
+                entries[next] = left;
+            }
+        }
+        ++i;
+    }
 }
 
 // Convert the requested spectral results before updating the caller's outputs.
@@ -213,6 +535,7 @@ static bool compute_spectrum(const matrix *input, Complex *values, size_t count,
     if (!spectral_compute_eigenpairs(input, &eigenvalues, vectors ? &eigenvectors : NULL))
         return false;
 
+    order_conjugate_pairs(eigenvalues, eigenvectors, count);
     Complex *converted_values = (Complex *)malloc(count * sizeof(*converted_values));
     bool success = false;
     if (!converted_values)
@@ -269,41 +592,6 @@ typedef struct {
     size_t used;
 } Chains;
 
-// Compute singular values and, if requested, the right singular vectors.
-static bool singular_values(ComplexDouble *column_major, int n, double *values,
-                            ComplexDouble *right)
-{
-    const int one = 1;
-    const char no_left = 'N';
-    const char right_job = right ? 'A' : 'N';
-    const int ldvt = right ? n : one;
-    ComplexDouble unused = {0, 0}, query = {0, 0};
-    double *real_work = (double *)malloc((size_t)5 * n * sizeof(*real_work));
-    if (!real_work)
-        return false;
-    ComplexDouble *vt = right ? right : &unused;
-    int lwork = -1, info = 0;
-    zgesvd_(&no_left, &right_job, &n, &n, column_major, &n, values, &unused, &one,
-            vt, &ldvt, &query, &lwork, real_work, &info, 1, 1);
-    const double requested = query.real;
-    if (info != 0 || !isfinite(requested) || requested < 1 || requested > SS_INT_MAX ||
-        requested > SS_SIZE_MAX / sizeof(ComplexDouble)) {
-        free(real_work);
-        return false;
-    }
-    lwork = (int)requested;
-    ComplexDouble *work = (ComplexDouble *)malloc((size_t)lwork * sizeof(*work));
-    if (!work) {
-        free(real_work);
-        return false;
-    }
-    zgesvd_(&no_left, &right_job, &n, &n, column_major, &n, values, &unused, &one,
-            vt, &ldvt, work, &lwork, real_work, &info, 1, 1);
-    free(work);
-    free(real_work);
-    return info == 0;
-}
-
 // Compute the Euclidean norm without squaring unscaled components.
 static double vector_norm(const ComplexDouble *vector, size_t length)
 {
@@ -311,6 +599,137 @@ static double vector_norm(const ComplexDouble *vector, size_t length)
     for (size_t i = 0; i < length; ++i)
         norm = hypot(norm, complex_double_magnitude(vector[i]));
     return norm;
+}
+
+// Correlation of two columns after dividing each by its norm.
+static ComplexDouble column_correlation(const ComplexDouble *left, const ComplexDouble *right,
+                                        size_t n, double left_norm, double right_norm)
+{
+    ComplexDouble correlation = {0, 0};
+    const ComplexDouble left_divisor = complex_double_create(left_norm, 0);
+    const ComplexDouble right_divisor = complex_double_create(right_norm, 0);
+    for (size_t row = 0; row < n; ++row) {
+        const ComplexDouble lp = complex_double_divide(left[row], left_divisor);
+        const ComplexDouble rq = complex_double_divide(right[row], right_divisor);
+        const ComplexDouble term = complex_double_multiply(complex_double_conjugate(lp), rq);
+        correlation = complex_double_add(correlation, term);
+    }
+    return correlation;
+}
+
+// Apply one unitary rotation to a pair of columns in place.
+static void jacobi_rotate_columns(ComplexDouble *left, ComplexDouble *right, size_t n,
+                                  double cosine, ComplexDouble sine_phase)
+{
+    const ComplexDouble conjugate = complex_double_conjugate(sine_phase);
+    for (size_t row = 0; row < n; ++row) {
+        const ComplexDouble a = left[row], b = right[row];
+        left[row] = complex_double_subtract(complex_double_scale(a, cosine),
+                                          complex_double_multiply(conjugate, b));
+        right[row] = complex_double_add(complex_double_multiply(sine_phase, a),
+                                       complex_double_scale(b, cosine));
+    }
+}
+
+// Compute the norms of the orthogonalized columns and order the corresponding
+// right singular vectors. Convert the accumulated column-major V to V^H.
+static bool order_singular_vectors(const ComplexDouble *columns, size_t n, double scale,
+                                   double *values, ComplexDouble *right)
+{
+    for (size_t col = 0; col < n; ++col) {
+        values[col] = vector_norm(columns + col * n, n) * scale;
+        if (!isfinite(values[col]))
+            return false;
+    }
+    for (size_t col = 0; col < n; ++col) {
+        size_t largest = col;
+        for (size_t next = col + 1; next < n; ++next)
+            if (values[next] > values[largest])
+                largest = next;
+        if (largest == col)
+            continue;
+        const double tmp = values[col];
+        values[col] = values[largest];
+        values[largest] = tmp;
+        if (right)
+            for (size_t row = 0; row < n; ++row) {
+                const ComplexDouble entry = right[col * n + row];
+                right[col * n + row] = right[largest * n + row];
+                right[largest * n + row] = entry;
+            }
+    }
+    if (right)
+        for (size_t col = 0; col < n; ++col) {
+            right[col * n + col] = complex_double_conjugate(right[col * n + col]);
+            for (size_t row = 0; row < col; ++row) {
+                const ComplexDouble entry = right[col * n + row];
+                right[col * n + row] = complex_double_conjugate(right[row * n + col]);
+                right[row * n + col] = complex_double_conjugate(entry);
+            }
+        }
+    return true;
+}
+
+// One-sided complex Jacobi SVD. Rotations orthogonalize the input columns
+// while accumulating their right singular vectors when requested.
+static bool singular_values(ComplexDouble *column_major, int order, double *values,
+                            ComplexDouble *right)
+{
+    const size_t n = (size_t)order;
+    double scale = 0;
+    for (size_t i = 0; i < n * n; ++i) {
+        const ComplexDouble entry = column_major[i];
+        if (!isfinite(entry.real) || !isfinite(entry.imag))
+            return false;
+        scale = fmax(scale, fmax(fabs(entry.real), fabs(entry.imag)));
+        if (right)
+            right[i] = complex_double_create(i / n == i % n ? 1 : 0, 0);
+    }
+    if (scale == 0)
+        return order_singular_vectors(column_major, n, 1, values, right);
+
+    const ComplexDouble divisor = complex_double_create(scale, 0);
+    for (size_t i = 0; i < n * n; ++i)
+        column_major[i] = complex_double_divide(column_major[i], divisor);
+
+    const double tolerance = fmax(8, 2.0 * n) * DBL_EPSILON;
+    for (int sweep = 0; sweep < 64; ++sweep) {
+        bool rotated = false;
+        for (size_t p = 0; p + 1 < n; ++p) {
+            ComplexDouble *left = column_major + p * n;
+            double left_norm = vector_norm(left, n);
+            for (size_t q = p + 1; q < n; ++q) {
+                ComplexDouble *column = column_major + q * n;
+                const double right_norm = vector_norm(column, n);
+                if (left_norm < DBL_MIN || right_norm < DBL_MIN)
+                    continue;
+                const ComplexDouble correlation = column_correlation(left, column, n,
+                                                                     left_norm, right_norm);
+                const double magnitude = complex_double_magnitude(correlation);
+                if (magnitude <= tolerance)
+                    continue;
+                const double pair_scale = fmax(left_norm, right_norm);
+                const double alpha = left_norm / pair_scale, beta = right_norm / pair_scale;
+                const double delta = (beta - alpha) * (beta + alpha);
+                const double twice_overlap = 2 * alpha * beta * magnitude;
+                const double tangent = copysign(twice_overlap / (fabs(delta) +
+                                                 hypot(delta, twice_overlap)), delta);
+                if (tangent == 0)
+                    continue;
+                const double cosine = 1 / hypot(1, tangent);
+                const ComplexDouble sine_phase = complex_double_scale(correlation,
+                                                                       cosine * tangent / magnitude);
+                jacobi_rotate_columns(left, column, n, cosine, sine_phase);
+                if (right)
+                    jacobi_rotate_columns(right + p * n, right + q * n, n, cosine, sine_phase);
+                left_norm = vector_norm(left, n);
+                rotated = true;
+            }
+        }
+        if (!rotated)
+            return order_singular_vectors(column_major, n, scale, values, right);
+    }
+    return false;
 }
 
 // Check numerical column independence after normalizing column scales.

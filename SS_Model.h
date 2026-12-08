@@ -139,7 +139,7 @@ bool SS_Is_Observable_With_Tolerance(const SS_Model *model, double tolerance);
 bool SS_Transfer_Matrix(const SS_Model *model, Complex point, Complex *result,
                         size_t count);
 
-// Set to 0 in builds that omit the LAPACK-backed eigensolver.
+// Set to 0 in builds that omit the pole calculation and eigensolver.
 #ifndef SS_MODEL_ENABLE_POLES
 #define SS_MODEL_ENABLE_POLES 1
 #endif

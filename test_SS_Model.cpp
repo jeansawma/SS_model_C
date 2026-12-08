@@ -104,7 +104,7 @@ static void test_matrix_edge_cases(void)
 }
 
 #if SS_MODEL_ENABLE_POLES
-enum { MAX_TEST_ORDER = 4 };
+enum { MAX_TEST_ORDER = 5 };
 static const double jordan_tolerance = 1e-8;
 
 // Widen the components of a public Complex value for test calculations.
@@ -154,6 +154,50 @@ static bool same_spectrum(const Complex *actual, const ComplexDouble *expected, 
     return true;
 }
 
+// Check each unit right eigenvector using a residual scaled to its row.
+static void check_right_eigenvectors(const matrix *input, const Complex *values,
+                                     const complex_matrix *vectors)
+{
+    const int order = input->rows;
+    check(vectors->rows == order && vectors->cols == order && vectors->data,
+          "eigendecomposition returns one column per eigenvalue");
+    for (int col = 0; col < order; ++col) {
+        double column_norm = 0;
+        for (int row = 0; row < order; ++row) {
+            ComplexDouble av = {0, 0};
+            double scale = 0;
+            for (int k = 0; k < order; ++k) {
+                const double coefficient = input->data[order * row + k];
+                const ComplexDouble entry = as_scalar(vectors->data[order * k + col]);
+                av.real += coefficient * entry.real;
+                av.imag += coefficient * entry.imag;
+                scale += fabs(coefficient) * hypot(entry.real, entry.imag);
+            }
+            const ComplexDouble v = as_scalar(vectors->data[order * row + col]);
+            const ComplexDouble lambda_v = reference_product(as_scalar(values[col]), v);
+            scale += hypot(lambda_v.real, lambda_v.imag);
+            column_norm += norm_squared(v);
+            check(distance(av, lambda_v) <= 2e-6 * scale,
+                  "each right eigenvector satisfies Av = lambda v");
+        }
+        check(near(column_norm, 1), "right eigenvectors have unit norm");
+    }
+}
+
+// Check that a complex pair appears together in the public spectrum.
+static void check_adjacent_conjugates(const Complex *values, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (values[i].imag == 0)
+            continue;
+        check(i + 1 < count && values[i].imag > 0 &&
+              near(values[i].real, values[i + 1].real) &&
+              near(values[i].imag, -values[i + 1].imag),
+              "conjugate roots are returned consecutively");
+        ++i;
+    }
+}
+
 // Check a real eigenvalue, a conjugate pair, and their normalized right eigenvectors.
 static void test_eigenpairs(void)
 {
@@ -165,26 +209,11 @@ static void test_eigenpairs(void)
     complex_matrix vectors = {0, 0, NULL};
     check(Eigenvalues(&input, values, 3) && same_spectrum(values, expected, 3),
           "eigenvalues include both members of a conjugate pair");
+    check_adjacent_conjugates(values, 3);
     check(Eigen_Decomposition(&input, values, 3, &vectors) &&
           same_spectrum(values, expected, 3), "eigendecomposition spectrum");
-    check(vectors.rows == 3 && vectors.cols == 3 && vectors.data,
-          "eigendecomposition returns one column per eigenvalue");
-    for (int col = 0; col < 3; ++col) {
-        double column_norm = 0;
-        for (int row = 0; row < 3; ++row) {
-            ComplexDouble av = {0, 0};
-            for (int k = 0; k < 3; ++k) {
-                const ComplexDouble entry = as_scalar(vectors.data[3 * k + col]);
-                av.real += a[3 * row + k] * entry.real;
-                av.imag += a[3 * row + k] * entry.imag;
-            }
-            const ComplexDouble v = as_scalar(vectors.data[3 * row + col]);
-            column_norm += norm_squared(v);
-            check(distance(av, reference_product(as_scalar(values[col]), v)) <= 2e-6,
-                  "each right eigenvector satisfies Av = lambda v");
-        }
-        check(near(column_norm, 1), "right eigenvectors have unit norm");
-    }
+    check_adjacent_conjugates(values, 3);
+    check_right_eigenvectors(&input, values, &vectors);
 
     float scalar = -5;
     const matrix smaller = {1, 1, &scalar};
@@ -196,6 +225,47 @@ static void test_eigenpairs(void)
     Free_Complex_Matrix(&vectors);
     check(vectors.rows == 0 && vectors.cols == 0 && vectors.data == NULL,
           "repeated complex matrix release clears the output");
+}
+
+// Check a dense mixed spectrum and an exact two-state problem with large scale differences.
+static void test_eigenpairs_dense_and_scaled(void)
+{
+    // Similar to diag([1 -2; 2 1], -3, -3, 4).
+    float dense_data[] = {
+          7,   6,  10, 16,  -8,
+         -3,  14, -10, 14, -14,
+        -13,   7, -23, -6,  -4,
+         16, -20,  30, -7,  16,
+         16, -12,  30,  4,   9
+    };
+    const matrix dense = {5, 5, dense_data};
+    const ComplexDouble dense_expected[] = {{1, 2}, {1, -2}, {-3, 0}, {-3, 0}, {4, 0}};
+    Complex values[5];
+    complex_matrix vectors = {0, 0, NULL};
+    check(Eigen_Decomposition(&dense, values, 5, &vectors) &&
+          same_spectrum(values, dense_expected, 5), "dense matrix preserves a repeated eigenvalue");
+    check_right_eigenvectors(&dense, values, &vectors);
+
+    // A diagonal similarity transform preserves the spectrum while grading the entries.
+    const int exponents[] = {-25, 12, 24, -10, 0};
+    for (int row = 0; row < dense.rows; ++row)
+        for (int col = 0; col < dense.cols; ++col)
+            dense_data[row * dense.cols + col] =
+                ldexpf(dense_data[row * dense.cols + col], exponents[row] - exponents[col]);
+    check(Eigen_Decomposition(&dense, values, 5, &vectors) &&
+          same_spectrum(values, dense_expected, 5),
+          "diagonal similarity preserves the spectrum across coefficient scales");
+    check_right_eigenvectors(&dense, values, &vectors);
+
+    // The off-diagonal entries have product 1, so (3 - lambda)^2 = 1.
+    float scaled_data[] = {3, ldexpf(1.0f, 60), ldexpf(1.0f, -60), 3};
+    const matrix scaled = {2, 2, scaled_data};
+    const ComplexDouble scaled_expected[] = {{2, 0}, {4, 0}};
+    check(Eigen_Decomposition(&scaled, values, 2, &vectors) &&
+          same_spectrum(values, scaled_expected, 2),
+          "retain both roots with unbalanced coefficients");
+    check_right_eigenvectors(&scaled, values, &vectors);
+    Free_Complex_Matrix(&vectors);
 }
 
 // Verify that each Jordan basis column adds a linearly independent direction.
@@ -350,6 +420,7 @@ static void test_invalid_spectral_inputs(void)
 static void test_spectral_functions(void)
 {
     test_eigenpairs();
+    test_eigenpairs_dense_and_scaled();
     test_jordan_form();
     test_invalid_spectral_inputs();
 }
