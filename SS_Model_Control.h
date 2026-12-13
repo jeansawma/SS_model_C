@@ -45,6 +45,11 @@ void CSMPC_Free(CSMPC *controller);
 SS_QP_Status CSMPC_Solve(CSMPC *controller, const float *x, size_t x_count,
                           float *U, size_t u_count);
 
+// Update Mf and Mb and solve with SS_QP_Solve_OPT. Arguments, output order,
+// and status codes are the same as for CSMPC_Solve.
+SS_QP_Status CSMPC_Solve_OPT(CSMPC *controller, const float *x, size_t x_count,
+                              float *U, size_t u_count);
+
 #ifdef __cplusplus
 }
 #endif

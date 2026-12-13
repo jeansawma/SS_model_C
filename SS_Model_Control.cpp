@@ -297,7 +297,7 @@ static bool evaluate_state_map(const matrix *map, const matrix *offset,
     for (int row = 0; row < map->rows; ++row) {
         double value = 0;
         for (int col = 0; col < map->cols; ++col)
-            value += (double)map->data[row * map->cols + col] * x[col];
+            value += (double)map->data[(size_t)row * map->cols + col] * x[col];
         if (offset)
             value = offset->data[row] - value;
         if (!representable(value))
@@ -308,13 +308,40 @@ static bool evaluate_state_map(const matrix *map, const matrix *offset,
     return true;
 }
 
-// Update the state-dependent QP data and solve for the requested sequence.
-SS_QP_Status CSMPC_Solve(CSMPC *controller, const float *x, size_t x_count,
-                          float *U, size_t u_count)
+// Check a condensed matrix's storage without reading coefficients.
+static bool has_qp_shape(const matrix *m, size_t rows, size_t cols)
+{
+    return m && m->data && m->rows > 0 && m->cols > 0 &&
+           (size_t)m->rows == rows && (size_t)m->cols == cols &&
+           rows <= SS_SIZE_MAX / sizeof(float) / cols;
+}
+
+// Validate the maps and output matrices before an optimized update.
+static bool has_qp_storage(const CSMPC *controller, size_t x_count, size_t u_count)
+{
+    if (controller->n < 1 || !has_qp_shape(controller->MH, u_count, u_count) ||
+        !has_qp_shape(controller->Mf, u_count, 1) ||
+        !has_qp_shape(controller->gradient_map, u_count, x_count))
+        return false;
+
+    const matrix *bounds = controller->constraint_state_map;
+    if (!bounds)
+        return !controller->MA && !controller->Mb;
+
+    const size_t rows = (size_t)bounds->rows;
+    return has_qp_shape(bounds, rows, x_count) && has_qp_shape(controller->ht, rows, 1) &&
+           has_qp_shape(controller->MA, rows, u_count) && has_qp_shape(controller->Mb, rows, 1);
+}
+
+// Update the state-dependent QP data and dispatch to the selected solver.
+static SS_QP_Status solve_controller(CSMPC *controller, const float *x, size_t x_count,
+                                    float *U, size_t u_count, bool optimized)
 {
     if (!controller || !controller->MH || !controller->Mf || !controller->gradient_map ||
         !x || !U || x_count != (size_t)controller->n ||
         u_count != (size_t)controller->MH->rows)
+        return SS_QP_INVALID_ARGUMENT;
+    if (optimized && !has_qp_storage(controller, x_count, u_count))
         return SS_QP_INVALID_ARGUMENT;
     for (size_t i = 0; i < x_count; ++i)
         if (!isfinite(x[i]))
@@ -328,5 +355,22 @@ SS_QP_Status CSMPC_Solve(CSMPC *controller, const float *x, size_t x_count,
     evaluate_state_map(controller->gradient_map, NULL, x, controller->Mf, true);
     if (bounds)
         evaluate_state_map(bounds, controller->ht, x, controller->Mb, true);
+    if (optimized)
+        return SS_QP_Solve_OPT(controller->MH, controller->Mf, controller->MA, controller->Mb,
+                               U, u_count);
     return SS_QP_Solve(controller->MH, controller->Mf, controller->MA, controller->Mb, U, u_count);
+}
+
+// Solve the condensed QP with the original solver.
+SS_QP_Status CSMPC_Solve(CSMPC *controller, const float *x, size_t x_count,
+                          float *U, size_t u_count)
+{
+    return solve_controller(controller, x, x_count, U, u_count, false);
+}
+
+// Solve the condensed QP with the optimized solver.
+SS_QP_Status CSMPC_Solve_OPT(CSMPC *controller, const float *x, size_t x_count,
+                              float *U, size_t u_count)
+{
+    return solve_controller(controller, x, x_count, U, u_count, true);
 }

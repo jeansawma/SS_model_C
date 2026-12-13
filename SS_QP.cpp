@@ -1,4 +1,4 @@
-#include "SS_Model_Control.h"
+#include "SS_QP.h"
 #include "SS_Port.h"
 
 #include <float.h>
@@ -565,72 +565,12 @@ SS_QP_Status SS_QP_Solve(const matrix *H, const matrix *f, const matrix *A,
     return solve_qp(H, f, A, b, solution, count, false);
 }
 
-/* Evaluate the controller's gradient or constraint bounds for this state. */
-static bool update_state_map(const matrix *map, const matrix *offset,
-                             const float *x, matrix *out, bool write)
+/* Solve with the optimized kernels and retry numerical failures and limits. */
+SS_QP_Status SS_QP_Solve_OPT(const matrix *H, const matrix *f, const matrix *A,
+                             const matrix *b, float *solution, size_t count)
 {
-    const size_t n = (size_t)map->cols;
-    for (size_t i = 0; i < (size_t)map->rows; ++i) {
-        const float *row = map->data + i * n;
-        double value = 0;
-        for (size_t j = 0; j < n; ++j)
-            value += (double)row[j] * x[j];
-        if (offset)
-            value = offset->data[i] - value;
-        if (!isfinite(value) || fabs(value) > FLT_MAX)
-            return false;
-        if (write)
-            out->data[i] = (float)value;
-    }
-    return true;
-}
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/* Same arguments and status codes as CSMPC_Solve, with faster QP kernels. */
-SS_QP_Status CSMPC_Solve_OPT(CSMPC *controller, const float *x, size_t x_count,
-                              float *U, size_t u_count)
-{
-    if (!controller || !x || !U || controller->n < 1 || x_count != (size_t)controller->n ||
-        !valid_shape(controller->MH, u_count, u_count) ||
-        !valid_shape(controller->Mf, u_count, 1) ||
-        !valid_shape(controller->gradient_map, u_count, x_count))
-        return SS_QP_INVALID_ARGUMENT;
-
-    const matrix *bounds = controller->constraint_state_map;
-    if (bounds) {
-        const size_t rows = (size_t)bounds->rows;
-        if (!valid_shape(bounds, rows, x_count) || !valid_shape(controller->ht, rows, 1) ||
-            !valid_shape(controller->MA, rows, u_count) || !valid_shape(controller->Mb, rows, 1))
-            return SS_QP_INVALID_ARGUMENT;
-    } else if (controller->MA || controller->Mb) {
-        return SS_QP_INVALID_ARGUMENT;
-    }
-
-    for (size_t i = 0; i < x_count; ++i)
-        if (!isfinite(x[i]))
-            return SS_QP_INVALID_ARGUMENT;
-
-    /* Check both maps before publishing either one. */
-    if (!update_state_map(controller->gradient_map, NULL, x, controller->Mf, false) ||
-        (bounds && !update_state_map(bounds, controller->ht, x, controller->Mb, false)))
-        return SS_QP_NUMERIC_FAILURE;
-
-    update_state_map(controller->gradient_map, NULL, x, controller->Mf, true);
-    if (bounds)
-        update_state_map(bounds, controller->ht, x, controller->Mb, true);
-
-    const SS_QP_Status status = solve_qp(controller->MH, controller->Mf, controller->MA,
-                                        controller->Mb, U, u_count, true);
-    /* Retry with the original arithmetic if the optimized iteration stalls. */
+    const SS_QP_Status status = solve_qp(H, f, A, b, solution, count, true);
     if (status == SS_QP_NUMERIC_FAILURE || status == SS_QP_ITERATION_LIMIT)
-        return SS_QP_Solve(controller->MH, controller->Mf, controller->MA,
-                           controller->Mb, U, u_count);
+        return SS_QP_Solve(H, f, A, b, solution, count);
     return status;
 }
-
-#ifdef __cplusplus
-}
-#endif

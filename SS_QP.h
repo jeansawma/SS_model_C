@@ -30,6 +30,11 @@ typedef enum {
 SS_QP_Status SS_QP_Solve(const matrix *H, const matrix *f, const matrix *A,
                          const matrix *b, float *solution, size_t count);
 
+/* Solve the same QP with optimized kernels. Numerical failures and iteration
+ * limits in the optimized path are retried with SS_QP_Solve. */
+SS_QP_Status SS_QP_Solve_OPT(const matrix *H, const matrix *f, const matrix *A,
+                             const matrix *b, float *solution, size_t count);
+
 #ifdef __cplusplus
 }
 #endif
