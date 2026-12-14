@@ -4,8 +4,9 @@ CXXFLAGS ?= -O2 -Wall -Wextra -Wpedantic
 CORE_SOURCES = Complex.cpp matrix.cpp SS_Model.cpp test_SS_Model.cpp
 SOURCES = $(CORE_SOURCES) ComplexMatrix.cpp
 HEADERS = Complex.h ComplexMatrix.h matrix.h SS_Model.h SS_Port.h
-CONTROL_SOURCES = Complex.cpp matrix.cpp SS_Model.cpp SS_Model_Control.cpp SS_QP.cpp test_SS_Model_Control.cpp
-CONTROL_HEADERS = $(HEADERS) SS_Model_Control.h SS_QP.h
+CONTROL_SOURCES = Complex.cpp matrix.cpp SS_Model.cpp SS_Model_Control.cpp SS_QP.cpp \
+                  MPC_NL_control.c NL_optimizer.c test_SS_Model_Control.cpp
+CONTROL_HEADERS = $(HEADERS) SS_Model_Control.h SS_QP.h MPC_NL_control.h NL_optimizer.h
 TEST_BINARY = build/test_SS_Model
 TEST_CORE_BINARY = build/test_SS_Model_core
 TEST_CPP_BINARY = build/test_SS_Model_cpp

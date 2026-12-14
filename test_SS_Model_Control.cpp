@@ -1,5 +1,6 @@
 // Run the separate controller regression with make test-control or test-control-cpp.
 #include "SS_Model_Control.h"
+#include "MPC_NL_control.h"
 #include <math.h>
 #include <stdio.h>
 
@@ -267,12 +268,81 @@ static void test_singular_zoh(void)
     Delete_SS_Model(&continuous, 2, 1, 1);
 }
 
+// Nonlinear two-input example with a separate reference for each state.
+static bool predict_squared_input(const float *x, const float *u, size_t step,
+                                  float *next, void *context)
+{
+    (void)step;
+    (void)context;
+    next[0] = x[0] + u[0] * u[0];
+    next[1] = x[1] + u[1] * u[1];
+    return true;
+}
+
+// Score the next state and reject a sample beyond its upper limit.
+static double nonlinear_tracking_cost(const float *x, const float *u, const float *next,
+                                      size_t step, void *context)
+{
+    (void)x;
+    (void)u;
+    (void)step;
+    const float *reference = (const float *)context;
+    if (next[0] > 8 || next[1] > 8)
+        return INFINITY;
+    const double e0 = (double)next[0] - reference[0];
+    const double e1 = (double)next[1] - reference[1];
+    return e0 * e0 + e1 * e1;
+}
+
+// Both controllers plan two input pairs and hold the second for step three.
+static void test_nonlinear_control(void)
+{
+    enum { n = 2, p = 2, Np = 3, Nu = 2 };
+    const float x[] = {0, 0};
+    float reference[] = {6, 4};
+    float plan[Nu * p];
+    const float choices[] = {0, 0,  1, 0,  2, 2,  0, 1};
+    FSMPC_NL fs;
+    check(FSMPC_Init_NL(&fs, n, p, Np, Nu, 16), "initialize nonlinear FSMPC");
+    check(FSMPC_Solve_NL(&fs, x, n, predict_squared_input, nonlinear_tracking_cost,
+                         reference, choices, 8, plan, Nu * p) == NL_OK,
+          "optimize a nonlinear finite-set plan");
+    check(plan[0] == 2 && plan[1] == 2 && plan[2] == 1 && plan[3] == 0,
+          "nonlinear FSMPC returns pairs in time order");
+    check_near(fs.cost, 5, 1e-9, "finite cost includes the held move");
+    const float rejected[] = {3, 3};
+    check(FSMPC_Solve_NL(&fs, x, n, predict_squared_input, nonlinear_tracking_cost,
+                         reference, rejected, 2, plan, Nu * p) == NL_NO_FEASIBLE_POINT,
+          "reject infeasible finite branches");
+    check(plan[0] == 2 && plan[2] == 1, "preserve plan after failed finite solve");
+    FSMPC_Free_NL(&fs);
+
+    const float lower[] = {0, 0}, upper[] = {2, 2};
+    CSMPC_NL cs;
+    check(CSMPC_Init_NL(&cs, n, p, Np, Nu, lower, upper, 500, 1e-5f),
+          "initialize nonlinear CSMPC");
+    check(CSMPC_Solve_NL(&cs, x, n, predict_squared_input, nonlinear_tracking_cost,
+                         reference, NULL, plan, Nu * p) == NL_OK,
+          "optimize a nonlinear continuous-set plan");
+    // With the first pair at [2,2], minimize (v-2)^2 + (2v-2)^2 for v=u^2.
+    check_near(plan[0], 2, 1e-4, "first continuous input");
+    check_near(plan[1], 2, 1e-4, "second continuous input");
+    check_near(plan[2], sqrt(1.2), 1e-4, "continuous optimum inside the bounds");
+    check_near(plan[3], 0, 1e-4, "continuous optimum at the lower bound");
+    check_near(cs.optimizer.cost, 4.8, 1e-5, "continuous cost includes the held move");
+    check(CSMPC_Solve_NL(&cs, x, n, predict_squared_input, nonlinear_tracking_cost,
+                         reference, plan, plan, Np * p) == NL_INVALID_ARGUMENT,
+          "require Nu input pairs even when Np is greater");
+    CSMPC_Free_NL(&cs);
+}
+
 int main(void)
 {
     test_singular_zoh();
     test_quadratic_solver();
     test_horizon_matrices();
     test_rcrc();
-    puts("CSMPC tests passed.");
+    test_nonlinear_control();
+    puts("Linear and nonlinear MPC tests passed.");
     return 0;
 }
